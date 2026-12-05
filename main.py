@@ -102,52 +102,113 @@ def _hand_on(got: list, sink) -> tuple[list, int]:
     return got, n
 
 
-def collect(cfg: dict, conn=None, outcomes: list | None = None, sink=None) -> list[sources.Job]:
-    """Read every source. When `outcomes` is a list, each board's result is added to it as (system, board, 'ok' | 'gone' | 'error').
-    With a `sink` (a function taking a list of postings), the company boards, Workday and the retailers hand each source's postings to
-    it as soon as they are read instead of keeping them, so memory stays small; what is returned is then only the rest (feeds, government)."""
+OWN_SERVER = {"personio", "recruitee", "bamboohr"}   # platforms where every company's board is on a server of its own
+
+
+def _clock(seconds: float) -> str:
+    return f"{int(seconds) // 60}m {int(seconds) % 60:02d}s"
+
+
+def collect(cfg: dict, conn=None, outcomes: list | None = None, sink=None, known=None, timings: dict | None = None) -> list[sources.Job]:
+    """Read every source. The five families (company boards, Workday, feeds, government, retailers) are different servers, so they are
+    all read at the same time; the whole fetch takes about as long as the slowest of them, not the sum.
+
+    When `outcomes` is a list, each board's result is added to it as (system, board, 'ok' | 'gone' | 'error'). With a `sink` (a function
+    taking a list of postings), the company boards, Workday and the retailers hand each source's postings to it as soon as they are read
+    instead of keeping them, so memory stays small; what is returned is then only the rest (feeds, government). `known` is the set of
+    posting ids already stored with their text: the board readers skip rebuilding that text (see sources.use_known). `timings`, when
+    given, is filled with how long each family took, in seconds."""
     delay = cfg.get("request_delay", 0.4)
     src = cfg.get("sources", {})
-    jobs: list[sources.Job] = []
     for name in cfg.get("platforms") or {}:   # a typo would otherwise switch nothing off and say nothing
         if name not in PLATFORMS:
             log(f"  platforms: '{name}' is not a platform name (ignored). Names: {', '.join(PLATFORMS)}")
     for kind in PLATFORMS:
         if not platform_enabled(cfg, kind) and src.get(kind):
             log(f"  {kind:10s} turned off (config.yaml `platforms`, or its site does not allow programs), {len(src[kind])} board(s) not read")
-    plan = [(kind, getattr(mod, fn)) for kind, mod, fn in discovery.BOARD_FETCHERS if platform_enabled(cfg, kind)]
-    tasks = [(kind, fn, slug) for kind, fn in plan for slug in src.get(kind, []) or []]
     workday = (src.get("workday", []) or []) if platform_enabled(cfg, "workday") else []
+    sources.reset_gates(cfg.get("host_workers"))
+    feed_plan = plan_feeds(cfg, conn)          # the only part that needs the database, so it is done here, before the threads start
+    board_outcomes: list = []
+    workday_outcomes: list = []
+    families = [("boards", lambda: collect_boards(cfg, board_outcomes, sink, known)),
+                ("workday", lambda: collect_workday(cfg, workday, delay, workday_outcomes, sink)),
+                ("feeds", lambda: read_feeds(feed_plan, cfg)),
+                ("government", lambda: collect_government(cfg)),
+                ("retail", lambda: collect_retail(cfg, sink))]
+    took: dict[str, float] = {}
+
+    def timed(name, fn):
+        t0 = time.time()
+        try:
+            return fn()
+        finally:
+            took[name] = time.time() - t0
+
+    with ThreadPoolExecutor(max_workers=len(families), thread_name_prefix="family") as pool:
+        futures = [pool.submit(timed, name, fn) for name, fn in families]
+    jobs: list[sources.Job] = []
+    for fut in futures:          # in the order above, whatever order they finished in; a family that failed outright raises here
+        jobs += fut.result()
+    if outcomes is not None:
+        outcomes += board_outcomes + workday_outcomes
+    if timings is not None:
+        timings.update(took)
+    log("  Time per family (read side by side): " + ", ".join(f"{name} {_clock(took.get(name, 0))}" for name, _ in families))
+    slowed = {host: n for host, n in sources.pushbacks.items() if n}
+    if slowed:
+        log("  Asked to slow down by: " + ", ".join(f"{host} ({n}x)" for host, n in sorted(slowed.items())) + ". Waited and asked again; nothing was skipped for it.")
+    return jobs
+
+
+def collect_boards(cfg: dict, outcomes: list | None = None, sink=None, known=None) -> list[sources.Job]:
+    """Every company board (Greenhouse, Lever, Ashby, ...). Each platform has readers of its own (`fetch_workers` of them, 8 unless
+    config.yaml says otherwise; twice that where every board is on its own server), so a platform with hundreds of boards never holds
+    up the others. No pause between boards: sources.py keeps one server to a few requests at once and waits when it says to slow down.
+    A board read without trouble is remembered for the open-posting check that follows a fetch, so it is not asked a second time."""
+    import liveness
+    import reformat
+    src = cfg.get("sources", {})
+    per_platform = max(1, int(cfg.get("fetch_workers", 8)))
+    prefixes = {name: prefix for prefix, (_, name) in reformat.BOARDS.items()}      # reader's name -> the start of its job ids
+    plan = [(kind, fn_name, getattr(mod, fn_name)) for kind, mod, fn_name in discovery.BOARD_FETCHERS if platform_enabled(cfg, kind)]
 
     def one(task):
-        kind, fn, slug = task
+        kind, fn_name, fn, slug = task
         try:
             got, err = fn(slug), None
         except Exception as e:  # bad slug, rate limit, network: skip and keep going
             got, err = [], e
-        finally:
-            time.sleep(delay)
+        if err is None and fn_name in prefixes:
+            liveness.remember_board(prefixes[fn_name], str(slug), [j.id for j in got])
         return (kind, slug, *_hand_on(got, sink), err)
 
-    # The boards are small, separate lists, so several are read at once. Lines print as boards finish; jobs keep config order.
-    with ThreadPoolExecutor(max_workers=max(1, int(cfg.get("fetch_workers", 8)))) as pool:
-        futures = [pool.submit(one, t) for t in tasks]
+    pools, futures = [], []
+    try:
+        for kind, fn_name, fn in plan:
+            slugs = src.get(kind, []) or []
+            if not slugs:
+                continue
+            workers = min(len(slugs), per_platform * 2 if kind in OWN_SERVER else per_platform)
+            pool = ThreadPoolExecutor(max_workers=workers, thread_name_prefix=kind, initializer=sources.use_known, initargs=(known,))
+            pools.append(pool)
+            futures += [pool.submit(one, (kind, fn_name, fn, slug)) for slug in slugs]
         results = {}
-        for fut in as_completed(futures):
+        for fut in as_completed(futures):          # lines print as boards finish
             kind, slug, got, n, err = results[id(fut)] = fut.result()
             if err:
                 log(f"  {kind:10s} {slug:18s} skipped ({type(err).__name__}: {str(err)[:70]})")
             else:
                 log(f"  {kind:10s} {slug:18s} {n:4d} postings")
-        for f in futures:
-            kind, slug, got, n, err = results[id(f)]
-            jobs += got
-            if outcomes is not None:
-                outcomes.append((kind, slug, boards.status_of(err)))
-    jobs += collect_workday(cfg, workday, delay, outcomes, sink)
-    jobs += collect_feeds(cfg, conn)
-    jobs += collect_government(cfg)
-    jobs += collect_retail(cfg, sink)
+    finally:
+        for pool in pools:
+            pool.shutdown(wait=True, cancel_futures=True)
+    jobs: list[sources.Job] = []
+    for f in futures:          # jobs keep config order
+        kind, slug, got, n, err = results[id(f)]
+        jobs += got
+        if outcomes is not None:
+            outcomes.append((kind, slug, boards.status_of(err)))
     return jobs
 
 
@@ -183,7 +244,7 @@ def collect_retail(cfg: dict, sink=None) -> list[sources.Job]:
 
 
 def collect_workday(cfg: dict, entries: list[dict], delay: float, outcomes: list | None = None, sink=None) -> list[sources.Job]:
-    """Read every Workday site. Sites are different servers, so several are read at once (`workday_workers`, default 16);
+    """Read every Workday site. Sites are different servers, so many are read at once (`workday_workers`, default 48);
     each site is still read one request at a time, with `request_delay` between requests."""
     terms, pages = filters.workday_terms(cfg), cfg.get("workday_max_pages", 3)
     gov_terms = terms + [t for t in filters.base_title_strings(cfg.get("gov_titles", [])) if t not in terms]
@@ -197,7 +258,7 @@ def collect_workday(cfg: dict, entries: list[dict], delay: float, outcomes: list
         return (entry, *_hand_on(got, sink), err)
 
     jobs: list[sources.Job] = []
-    with ThreadPoolExecutor(max_workers=max(1, int(cfg.get("workday_workers", 16)))) as pool:
+    with ThreadPoolExecutor(max_workers=max(1, min(len(entries) or 1, int(cfg.get("workday_workers", 48)))), thread_name_prefix="workday") as pool:
         futures = [pool.submit(one, e) for e in entries]
         done = {}
         for fut in as_completed(futures):
@@ -252,12 +313,31 @@ def prefetch_details(jobs: list[sources.Job], workers: int, delay: float) -> set
     return failed
 
 
+GOV_LANES = {"maryland": "jobaps", "connecticut": "jobaps", "delaware": "jobaps",   # three states on one server (jobapscloud.com)
+             "utah": "csod", "kentucky": "csod"}                                      # two on one server that asks for a 10 second crawl delay
+
+
 def collect_government(cfg: dict) -> list[sources.Job]:
-    """Federal (USAJobs, needs a free key in .env) and Texas HHS postings. On by default; set `enabled: false`
-    under `government:` in config.yaml to turn one off."""
+    """Federal (USAJobs, needs a free key in .env), Texas HHS and the state job sites. On by default; set `enabled: false` under
+    `government:` in config.yaml to turn one off. Each site is a server of its own, so they are read at the same time; a site is still
+    read one request at a time with its own pauses, and sites that share a server (GOV_LANES) take turns as before."""
     gov = cfg.get("government") or {}
     delay = cfg.get("request_delay", 0.4)
-    jobs: list[sources.Job] = []
+    tasks: list[tuple[str, object]] = []          # (lane, function returning this source's jobs), in the order they are listed
+
+    def reader(name: str, label: str, fetch, check_empty: bool = True):
+        def run() -> list[sources.Job]:
+            try:
+                got = fetch()
+                log(f"  {name:12s} {label:14s} {len(got):4d} postings")
+                if not got and check_empty:
+                    log(f"             {name}: no postings found; the site's page layout may have changed")
+                return got
+            except Exception as e:
+                log(f"  {name:12s} {label:14s} skipped ({type(e).__name__}: {str(e)[:70]})")
+                return []
+        return run
+
     uj = gov.get("usajobs") or {}
     if uj.get("enabled", True):
         load_env()
@@ -265,35 +345,34 @@ def collect_government(cfg: dict) -> list[sources.Job]:
         if not (key and email):
             log(f"  usajobs    skipped (add USAJOBS_API_KEY and USAJOBS_EMAIL to .env; free key at developer.usajobs.gov/apirequest)")
         else:
-            try:
-                got = gov_sources.fetch_usajobs(key, email, uj.get("keywords", ["software developer"]),
-                                                cfg.get("max_age_days", 30), uj.get("pages", 2), delay)
-                log(f"  usajobs    {'(federal)':18s} {len(got):4d} postings")
-                jobs += got
-            except Exception as e:
-                log(f"  usajobs    {'(federal)':18s} skipped ({type(e).__name__}: {str(e)[:70]})")
+            tasks.append(("usajobs", reader("usajobs", "(federal)", lambda: gov_sources.fetch_usajobs(
+                key, email, uj.get("keywords", ["software developer"]), cfg.get("max_age_days", 30), uj.get("pages", 2), delay), check_empty=False)))
     tx = gov.get("texas_hhs") or {}
     if tx.get("enabled", True):
-        try:
-            got = gov_sources.fetch_texas_hhs(tx.get("search_terms", ["developer", "programmer"]), tx.get("pages", 2), delay)
-            log(f"  texas hhs  {'(HHSC/DFPS/DSHS)':18s} {len(got):4d} postings")
-            if not got:
-                log("             no postings found; the site's page layout may have changed")
-            jobs += got
-        except Exception as e:
-            log(f"  texas hhs  {'(HHSC/DFPS/DSHS)':18s} skipped ({type(e).__name__}: {str(e)[:70]})")
-    for key, label, fetch, words in gov_sources.STATE_SOURCES:   # one reader per state job site
-        conf = gov.get(key) or {}
+        tasks.append(("texas_hhs", reader("texas hhs", "(HHSC/DFPS/DSHS)", lambda: gov_sources.fetch_texas_hhs(
+            tx.get("search_terms", ["developer", "programmer"]), tx.get("pages", 2), delay))))
+    for key_, label, fetch, words in gov_sources.STATE_SOURCES:   # one reader per state job site
+        conf = gov.get(key_) or {}
         if not conf.get("enabled", True):
             continue
-        try:
-            got = getattr(gov_sources, fetch)(conf.get("search_terms", words), conf.get("pages", 2), delay)
-            log(f"  {key:12s} {'(' + label + ')':14s} {len(got):4d} postings")
-            if not got:
-                log("             no postings found; the site's page layout may have changed")
-            jobs += got
-        except Exception as e:
-            log(f"  {key:12s} {'(' + label + ')':14s} skipped ({type(e).__name__}: {str(e)[:70]})")
+        tasks.append((GOV_LANES.get(key_, key_), reader(key_, f"({label})", lambda fetch=fetch, conf=conf, words=words: getattr(gov_sources, fetch)(
+            conf.get("search_terms", words), conf.get("pages", 2), delay))))
+    lanes: dict[str, list[int]] = {}
+    for n, (lane, _) in enumerate(tasks):
+        lanes.setdefault(lane, []).append(n)
+    got: dict[int, list] = {}
+
+    def run_lane(numbers: list[int]) -> None:
+        for n in numbers:          # one after another: these share a server
+            got[n] = tasks[n][1]()
+
+    if lanes:
+        with ThreadPoolExecutor(max_workers=len(lanes), thread_name_prefix="gov") as pool:
+            for fut in [pool.submit(run_lane, numbers) for numbers in lanes.values()]:
+                fut.result()
+    jobs: list[sources.Job] = []
+    for n in range(len(tasks)):          # the listed order, whatever order the sites finished in
+        jobs += got.get(n, [])
     return jobs
 
 
@@ -320,14 +399,14 @@ FEED_KEYS = {"adzuna": (("ADZUNA_APP_ID", "ADZUNA_APP_KEY"), "free keys at devel
              "jooble": (("JOOBLE_API_KEY",), "a free key on request at jooble.org/api/about")}
 
 
-def collect_feeds(cfg: dict, conn) -> list[sources.Job]:
-    """Aggregator feeds, each on only when `enabled: true` under `feeds:`. Remotive asks for at most about four requests a
-    day; the others ask not to be polled constantly. So each feed is fetched at most once per its `min_hours` (default 6),
-    tracked in the database. Job pages link back to the feed's own site, as their terms require."""
-    jobs: list[sources.Job] = []
+def plan_feeds(cfg: dict, conn) -> list[tuple[str, dict]]:
+    """The feeds to read this time: [(name, its settings)]. Each is on only when `enabled: true` under `feeds:`. Remotive asks for at
+    most about four requests a day; the others ask not to be polled constantly. So each feed is fetched at most once per its `min_hours`
+    (default 6), tracked in the database, and the time is recorded here, before the call, so failures don't cause retries."""
+    plan: list[tuple[str, dict]] = []
     if conn is None:
-        return jobs
-    for name, fetch in FEEDS.items():
+        return plan
+    for name in FEEDS:
         feed = (cfg.get("feeds") or {}).get(name) or {}
         if not feed.get("enabled"):
             continue
@@ -341,14 +420,34 @@ def collect_feeds(cfg: dict, conn) -> list[sources.Job]:
         if time.time() - float(db.get_meta(conn, f"{name}_last_fetch") or 0) < gap:
             log(f"  {name:14s} skipped (fetched recently; it is fetched at most once every {feed.get('min_hours', 6)} hours)")
             continue
-        db.set_meta(conn, f"{name}_last_fetch", str(time.time()))   # recorded before the call so failures don't cause retries
+        db.set_meta(conn, f"{name}_last_fetch", str(time.time()))
+        plan.append((name, feed))
+    return plan
+
+
+def read_feeds(plan: list[tuple[str, dict]], cfg: dict) -> list[sources.Job]:
+    """Read the planned feeds, all at once (each is a different site). Job pages link back to the feed's own site, as their terms require."""
+    def one(item) -> list[sources.Job]:
+        name, feed = item
         try:
-            got = fetch(feed, cfg)
+            got = FEEDS[name](feed, cfg)
             log(f"  {name:14s} {'(feed)':14s} {len(got):4d} postings")
-            jobs += got
+            return got
         except Exception as e:
             log(f"  {name:14s} {'(feed)':14s} skipped ({type(e).__name__}: {str(e)[:70]})")
+            return []
+
+    jobs: list[sources.Job] = []
+    if plan:
+        with ThreadPoolExecutor(max_workers=len(plan), thread_name_prefix="feed") as pool:
+            for got in pool.map(one, plan):          # the order of the list, whatever order they finished in
+                jobs += got
     return jobs
+
+
+def collect_feeds(cfg: dict, conn) -> list[sources.Job]:
+    """Aggregator feeds: decide which are due (plan_feeds), then read them (read_feeds)."""
+    return read_feeds(plan_feeds(cfg, conn), cfg)
 
 
 def require_anthropic() -> None:

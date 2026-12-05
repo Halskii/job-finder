@@ -36,6 +36,17 @@ STORE_SQL = ("INSERT INTO postings (id, source, company, title, location, url, p
              " pay_unit = CASE WHEN COALESCE(postings.description, '') = '' THEN excluded.pay_unit ELSE postings.pay_unit END")
 
 
+TOUCH_SQL = "UPDATE postings SET last_seen = ?, closed_at = NULL WHERE id = ANY(?)"      # listed again, text already stored: one small statement for many
+
+
+def known_ids(conn) -> frozenset:
+    """The ids of every posting stored with its text. The board readers skip rebuilding the text of these (see sources.use_known), and they
+    are marked as still listed with one small statement instead of being sent to the database again in full."""
+    ids = frozenset(r["id"] for r in conn.execute("SELECT id FROM postings WHERE COALESCE(description, '') <> ''").fetchall())
+    conn.commit()
+    return ids
+
+
 def search_titles(cfg: dict, conn) -> list[str]:
     """The titles to search for: the ones in config.yaml plus everyone's own, without repeats. Sites that search by title use these."""
     out, seen = [], set()
@@ -49,18 +60,27 @@ def search_titles(cfg: dict, conn) -> list[str]:
     return out
 
 
-def _save(conn, jobs, max_age_days: int) -> int:
-    """Write these postings (see store). Rows are built and written 1000 at a time, never all at once. Returns how many were too old to keep."""
-    now, rows, old = time.time(), [], 0
+def _save(conn, jobs, max_age_days: int, known=None) -> int:
+    """Write these postings (see store). Rows are built and written 1000 at a time, never all at once. A posting that arrives without its
+    text because the text is already stored (`known`, see known_ids) is only marked as still listed. Returns how many were too old to keep."""
+    now, rows, seen, old = time.time(), [], [], 0
 
     def flush():
         if rows:
             conn.executemany(STORE_SQL, rows)
-            conn.commit()
             rows.clear()
+        if seen:
+            conn.execute(TOUCH_SQL, (now, list(seen)))
+            seen.clear()
+        conn.commit()
     for j in jobs:
         if j.posted and not filters.age_ok(j.posted, max_age_days):
             old += 1
+            continue
+        if known is not None and not j.description and j.id in known:
+            seen.append(j.id)
+            if len(seen) >= 5000:
+                flush()
             continue
         if j.description:
             sources.fill_pay(j)   # an hourly rate in the text, when no yearly pay is listed
@@ -77,8 +97,8 @@ class Saver:
     memory at once (the text of a full fetch is hundreds of megabytes). Calling it with a list stores that list; `stats()` gives the
     totals. Readers run several at once, so only one call writes at a time."""
 
-    def __init__(self, conn, max_age_days: int = 90):
-        self.conn, self.max_age, self.lock = conn, max_age_days, threading.Lock()
+    def __init__(self, conn, max_age_days: int = 90, known=None):
+        self.conn, self.max_age, self.lock, self.known = conn, max_age_days, threading.Lock(), known
         self.fetched = self.old = 0
         self.before = conn.execute("SELECT COUNT(*) AS n FROM postings").fetchone()["n"]
         conn.commit()      # the count must not leave a transaction open through the minutes of reading that follow
@@ -86,7 +106,7 @@ class Saver:
     def __call__(self, jobs) -> None:
         with self.lock:
             self.fetched += len(jobs)
-            self.old += _save(self.conn, jobs, self.max_age)
+            self.old += _save(self.conn, jobs, self.max_age, self.known)
 
     def stats(self) -> dict:
         after = self.conn.execute("SELECT COUNT(*) AS n FROM postings").fetchone()["n"]
@@ -165,7 +185,8 @@ def check_open(cfg: dict) -> int:
         return 0
     import liveness
     try:
-        counts = liveness.sweep_everyone(int((cfg.get("scoring") or {}).get("report_min_score", 60)), delay=float(cfg.get("request_delay", 0.4)))
+        counts = liveness.sweep_everyone(int((cfg.get("scoring") or {}).get("report_min_score", 60)), delay=float(cfg.get("request_delay", 0.4)),
+                                         workers=int(cfg.get("check_workers", 32)))
     except Exception:
         log.exception("Could not check which postings are still open")
         return 0
@@ -208,16 +229,24 @@ def run_fetch(cfg: dict | None = None, connect=None, queue_users: bool = True) -
             started = time.time()
             db.set_meta(conn, "fetch_attempt", str(started))
             outcomes: list = []
-            saver = Saver(conn, int(cfg.get("store_max_age_days", 90)))
-            saver(main.collect(cfg, conn, outcomes, sink=saver))     # the big readers store as they go; what comes back is the small rest
+            import liveness
+            liveness.forget_boards()
+            known = known_ids(conn)          # postings already stored with their text: not rebuilt, not sent again
+            saver = Saver(conn, int(cfg.get("store_max_age_days", 90)), known)
+            saver(main.collect(cfg, conn, outcomes, sink=saver, known=known))     # the big readers store as they go; what comes back is the small rest
+            read_done = time.time()
             stats = saver.stats()
             boards.record(conn, outcomes)
             stats["boards_removed"] = len(boards.prune(conn))   # found gone fetch after fetch: no longer worth asking
             stats["purged"] = purge(conn, int(cfg.get("keep_postings_days", 14)))
-            stats["closed"] = check_open(cfg)
+            kept_done = time.time()
+            stats["closed"] = check_open(cfg)          # boards read a moment ago are not asked again (liveness.remember_board)
+            liveness.forget_boards()
             db.set_meta(conn, "fetch_all_last", str(time.time()))
             stats["queued"] = queue_all_users(conn) if queue_users else 0
             stats["seconds"] = round(time.time() - started)
+            main.log(f"  Time: reading and storing {main._clock(read_done - started)}, clearing out old postings {main._clock(kept_done - read_done)}, "
+                     f"checking which are still open {main._clock(time.time() - kept_done)}.")
             main.log(f"\nJob Retrieval Complete: {stats['new']:,} new postings stored ({stats['fetched']:,} read), "
                      f"{stats['queued']} user(s) queued, {stats['seconds'] // 60}m {stats['seconds'] % 60:02d}s.")
             return stats

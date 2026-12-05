@@ -85,9 +85,11 @@ exclude_title_words: [senior, sr, staff, principal, lead, manager, director, hea
 # your own list, or mix: [auto, devops, "machine learning"] adds extra words to the derived ones.
 workday_search_terms: auto
 workday_max_pages: 3
-workday_workers: 16       # Workday sites read at the same time (each site still gets one request at a time)
+workday_workers: 48       # Workday sites read at the same time (each site still gets one request at a time)
 detail_workers: 16        # servers asked for full postings at the same time (same rule: one request at a time per server)
-fetch_workers: 8          # Greenhouse / Lever / Ashby / Gem / ... boards read at the same time
+fetch_workers: 8          # board readers PER PLATFORM (Greenhouse, Ashby, Gem, ... each get this many, all at once; twice as many where every board has its own server)
+host_workers: 8           # the most requests in flight to any one server. A server that answers "slow down" (429) is waited out, asked again, and then gets half as many
+check_workers: 32         # after a fetch: different servers asked at once whether postings are still open (one request at a time per server)
 crawl_workers: 16         # boards checked at the same time by `main.py crawl`
 
 # Job boards. Add any company that uses these systems (or let `main.py discover` / `main.py workday-add` do it for you):
@@ -372,6 +374,7 @@ retailers:
 #   resume_file: resume/My Resume.pdf   # the base resume to upload; by default resume.pdf, else the newest *resume*.pdf in resume/
 #   glassdoor: true               # show the company's Glassdoor rating on the control panel (read in your Chrome; cached 30 days)
 #   glassdoor_cache_days: 30
+#   autopilot: false              # false: wait for you to press Apply before each job; true: go on to each next job by itself (also a button on the control panel)
 #   min_glassdoor_rating: 2.0     # a company rated below this on Glassdoor goes to your Trash without being applied to (0 = off; unknown ratings never block)
 #   summary_model: claude-haiku-5-5  # writes the one-paragraph job summary shown on the control panel
 #   max_applications: 10          # most applications finished per session (each uses a lot of your plan limit)

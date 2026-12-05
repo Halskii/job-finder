@@ -28,7 +28,9 @@ Taken-down jobs are left out of the matches (db.top) and are not scored (pipelin
 from __future__ import annotations
 
 import re
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import urljoin, urlsplit
 
 import requests
@@ -51,6 +53,24 @@ AGENT = "job-finder"          # the name robots.txt rules are read for (the star
 EXPIRED = {"smartrecruiters": re.compile(r'jobad--empty-state[^>]*>\s*<h2[^>]*>\s*This job has expired', re.I)}
 MAX_PAGE = 400_000            # bytes of a page read when looking for those words (an expired SmartRecruiters page is about 100 KB)
 _robots: dict = {}            # {site: parsed robots.txt, True when it has none, None when it could not be read}; cleared at the start of each sweep
+FRESH_FOR = 3600              # a board read this recently by a fetch is not asked again: what it listed then is the answer
+_fresh: dict = {}             # {(id prefix, board): (when it was read, the ids it listed)}, filled by a fetch (remember_board)
+OWN_SERVER = {"rc", "pn", "bb"}   # id prefixes of the platforms where every company's board is on a server of its own
+
+
+def remember_board(prefix: str, slug: str, ids) -> None:
+    """A fetch just read this whole board without trouble: keep what it listed, so the check that follows the fetch does not ask again."""
+    _fresh[(prefix, slug)] = (time.monotonic(), frozenset(ids))
+
+
+def forget_boards() -> None:
+    _fresh.clear()
+
+
+def _fresh_board(prefix: str, slug: str):
+    """The ids a fetch found on this board a moment ago, or None when it was not read lately (or not read without trouble)."""
+    hit = _fresh.get((prefix, slug))
+    return hit[1] if hit and time.monotonic() - hit[0] < FRESH_FOR else None
 
 
 def prefix_of(job_id: str) -> str:
@@ -172,6 +192,9 @@ def check_page(row) -> str:
 def check_board(prefix: str, slug: str, ids: list[str]) -> dict[str, str]:
     """{job id: state} for stored jobs of one company's board, from one request for the whole board."""
     module, name = reformat.BOARDS[prefix]
+    have = _fresh_board(prefix, slug)
+    if have is not None:
+        return {i: OPEN if i in have else CLOSED for i in ids}
     try:
         have = {j.id for j in getattr(module, name)(slug)}
     except Exception as ex:
@@ -235,25 +258,57 @@ def record(conn, results: dict[str, str], now: float | None = None) -> None:
     conn.commit()
 
 
-def sweep(conn, rows, delay: float = DELAY, progress=None, stop=None) -> dict:
-    """Ask about these jobs (rows with id and url) and remember the answers. One request at a time with a pause between them; `progress(done,
-    total)` is called after each request and `stop` (a threading.Event) ends the run early. Returns {"open", "closed", "unknown"} counts
-    (a job whose source cannot be asked is not counted)."""
+def _server(key: tuple, group: list) -> str:
+    """A name for the server a task asks, so that one server is only ever asked one thing at a time."""
+    if key[0] == "board":
+        return f"{key[1]}:{key[2]}" if key[1] in OWN_SERVER else key[1]
+    row = group[0]
+    prefix = prefix_of(row["id"])
+    if key[0] == "one" and prefix != "wd":
+        return f"{prefix}:{row['id'].split(':', 2)[1]}" if prefix in OWN_SERVER else prefix
+    return urlsplit(row["url"] or "").netloc.lower() or prefix
+
+
+def sweep(conn, rows, delay: float = DELAY, progress=None, stop=None, workers: int = 32) -> dict:
+    """Ask about these jobs (rows with id and url) and remember the answers. One server is asked one thing at a time with a pause between
+    requests, and up to `workers` different servers are asked at once. A board a fetch read a moment ago is not asked at all (see
+    remember_board). `progress(done, total)` is called after each task and `stop` (a threading.Event) ends the run early. Returns
+    {"open", "closed", "unknown"} counts (a job whose source cannot be asked is not counted)."""
     tasks = _tasks(rows)
     _robots.clear()
     results: dict[str, str] = {}
-    for done, (key, group) in enumerate(tasks.items(), 1):
-        if stop is not None and stop.is_set():
-            break
+    lanes: dict[str, list] = {}
+    for key, group in tasks.items():
+        lanes.setdefault(_server(key, group), []).append((key, group))
+    guard = threading.Lock()
+    done = [0]
+
+    def ask(key, group) -> dict:
         if key[0] == "board":
-            results.update(check_board(key[1], key[2], [r["id"] for r in group]))
-        elif key[0] == "page":
-            results[group[0]["id"]] = check_page(group[0])
-        else:
-            results[group[0]["id"]] = check_one(group[0])
-        if progress:
-            progress(done, len(tasks))
-        time.sleep(delay)
+            return check_board(key[1], key[2], [r["id"] for r in group])
+        return {group[0]["id"]: check_page(group[0]) if key[0] == "page" else check_one(group[0])}
+
+    def run_lane(items) -> None:
+        for key, group in items:
+            if stop is not None and stop.is_set():
+                return
+            asked = not (key[0] == "board" and _fresh_board(key[1], key[2]) is not None)
+            answer = ask(key, group)
+            with guard:
+                results.update(answer)
+                done[0] += 1
+                if progress:
+                    progress(done[0], len(tasks))
+            if asked:
+                time.sleep(delay)
+
+    if len(lanes) <= 1 or workers <= 1:
+        for items in lanes.values():
+            run_lane(items)
+    else:
+        with ThreadPoolExecutor(max_workers=min(int(workers), len(lanes)), thread_name_prefix="check") as pool:
+            for fut in [pool.submit(run_lane, items) for items in lanes.values()]:
+                fut.result()
     _unblock(results)
     record(conn, results)
     counts = {OPEN: 0, CLOSED: 0, UNKNOWN: 0}
@@ -295,7 +350,7 @@ def summary(conn, min_score: int, now: float | None = None) -> dict:
     return {"closed": closed, "due": len(due_rows(conn, min_score, now=now)), "last": last}
 
 
-def sweep_everyone(min_score: int, delay: float = DELAY) -> dict:
+def sweep_everyone(min_score: int, delay: float = DELAY, workers: int = 32) -> dict:
     """After a fetch: ask about the jobs of every user (a posting shared by several is asked about once). Returns the total counts. A
     problem with one user's jobs is logged and does not stop the rest."""
     import pipeline
@@ -308,7 +363,7 @@ def sweep_everyone(min_score: int, delay: float = DELAY) -> dict:
     for uid in ids:
         conn = pipeline._connect(uid)
         try:
-            for state, n in sweep(conn, due_rows(conn, min_score), delay=delay).items():
+            for state, n in sweep(conn, due_rows(conn, min_score), delay=delay, workers=workers).items():
                 total[state] += n
         except Exception:
             log.exception("Could not check which of user %s's postings are still open", uid)

@@ -7,7 +7,7 @@ from __future__ import annotations
 import xml.etree.ElementTree as ET
 
 import sources
-from sources import Job, _get, _session, extract_pay, strip_html
+from sources import Job, _get, _session, extract_pay, have_text, strip_html
 from feed_sources import _day, _salary
 
 
@@ -54,10 +54,11 @@ def fetch_recruitee(slug: str) -> list[Job]:
     for o in _get(f"https://{slug}.recruitee.com/api/offers/").get("offers", []):
         if o.get("status") not in (None, "published"):
             continue
-        desc = strip_html((o.get("description") or "") + " " + (o.get("requirements") or ""))
+        known = have_text(f"rc:{slug}:{o['id']}")      # its text is stored already: no need to build it again
+        desc = "" if known else strip_html((o.get("description") or "") + " " + (o.get("requirements") or ""))
         sal = o.get("salary") or {}
         lo, hi = _salary(sal.get("min"), sal.get("max"), "annual" if (sal.get("period") or "year") == "year" else "other")
-        if lo is None and hi is None:
+        if lo is None and hi is None and not known:
             lo, hi = extract_pay(desc)
         place = o.get("location") or _place(o.get("city"), o.get("state_name"), o.get("country"))
         if o.get("remote"):
@@ -132,8 +133,9 @@ def fetch_gem(slug: str) -> list[Job]:
     data = _get(f"https://api.gem.com/job_board/v0/{slug}/job_posts/")
     jobs = []
     for j in data if isinstance(data, list) else []:
-        desc = strip_html(j.get("content", "")) or j.get("content_plain") or ""   # the HTML keeps the headings and bullets
-        lo, hi = extract_pay(desc)
+        known = have_text(f"gm:{slug}:{j['id']}")
+        desc = "" if known else strip_html(j.get("content", "")) or j.get("content_plain") or ""   # the HTML keeps the headings and bullets
+        lo, hi = (None, None) if known else extract_pay(desc)
         place = (j.get("location") or {}).get("name", "")
         if j.get("location_type") == "remote" and "remote" not in place.lower():
             place = _place(place, "Remote")
@@ -155,9 +157,10 @@ def fetch_personio(slug: str) -> list[Job]:
         pid = (p.findtext("id") or "").strip()
         if not pid:
             continue
-        parts = [strip_html((d.findtext("name") or "") + ". " + (d.findtext("value") or "")) for d in p.iter("jobDescription")]
+        known = have_text(f"pn:{slug}:{pid}")
+        parts = [] if known else [strip_html((d.findtext("name") or "") + ". " + (d.findtext("value") or "")) for d in p.iter("jobDescription")]
         desc = "\n".join(x for x in parts if x)
-        lo, hi = extract_pay(desc)
+        lo, hi = (None, None) if known else extract_pay(desc)
         jobs.append(Job(
             id=f"pn:{slug}:{pid}", source="personio", company=(p.findtext("subcompany") or slug).strip(),
             title=(p.findtext("name") or "").strip(), location=(p.findtext("office") or "").strip(),

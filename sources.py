@@ -12,6 +12,7 @@ import threading
 import time
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
+from urllib.parse import urlsplit
 
 import requests
 
@@ -213,14 +214,130 @@ def pay_label(lo, hi, unit: str = "year") -> str:
 
 _local = threading.local()
 
+# ----------------------------------------------------------------------------- one server at a time, politely, and never giving up early
+HOST_LIMIT = 8                      # requests in flight to one server at most, across every thread (config.yaml `host_workers`)
+RETRY_STATUS = (429, 502, 503, 504)   # "slow down" and "busy right now": wait and ask again instead of losing the board for the day
+RETRY_WAITS = (2.0, 5.0, 12.0)      # seconds before the 2nd, 3rd and 4th try when the server names no wait of its own
+MAX_RETRY_AFTER = 60.0              # the longest wait a server may ask for; a longer one is cut to this
+NETWORK_RETRIES = 1                 # a dropped connection or a timeout is tried once more
+
+
+class _Gate:
+    """Counts the requests in flight to one server. When the server says to slow down (429 / 503), nobody asks it again until the
+    wait is over, and from then on it gets half as many requests at once."""
+
+    def __init__(self, limit: int):
+        self.cond = threading.Condition()
+        self.limit, self.active, self.wait_until = max(1, int(limit)), 0, 0.0
+
+    def enter(self) -> None:
+        with self.cond:
+            while True:
+                left = self.wait_until - time.monotonic()
+                if left <= 0 and self.active < self.limit:
+                    self.active += 1
+                    return
+                self.cond.wait(timeout=min(left, 1.0) if left > 0 else 1.0)
+
+    def leave(self) -> None:
+        with self.cond:
+            self.active -= 1
+            self.cond.notify()
+
+    def slow_down(self, wait: float) -> None:
+        with self.cond:
+            self.limit = max(1, self.limit // 2)
+            self.wait_until = max(self.wait_until, time.monotonic() + wait)
+
+
+_gates: dict[str, _Gate] = {}
+_gates_guard = threading.Lock()
+pushbacks: dict[str, int] = {}      # server -> how many times it said to slow down since reset_gates (for the fetch's summary)
+
+
+def reset_gates(limit: int | None = None) -> None:
+    """Forget what earlier runs learned about each server, and set how many requests one server gets at once. Called when a fetch starts."""
+    global HOST_LIMIT
+    with _gates_guard:
+        if limit:
+            HOST_LIMIT = max(1, int(limit))
+        _gates.clear()
+        pushbacks.clear()
+
+
+def _gate(host: str) -> _Gate:
+    with _gates_guard:
+        gate = _gates.get(host)
+        if gate is None:
+            gate = _gates[host] = _Gate(HOST_LIMIT)
+        return gate
+
+
+def _retry_after(response) -> float | None:
+    """The wait a server asked for in its Retry-After header, in seconds, when it gave a number."""
+    try:
+        return min(MAX_RETRY_AFTER, max(0.0, float(response.headers.get("Retry-After", ""))))
+    except (TypeError, ValueError):
+        return None
+
+
+class _Session(requests.Session):
+    """Every request any reader makes goes through here. One server never has more than HOST_LIMIT requests in flight; a "slow down"
+    or "busy" answer is waited out and asked again (up to len(RETRY_WAITS) times) rather than costing the source its postings; and a
+    dropped connection or timeout is tried once more. Any other answer, good or bad, goes back to the caller unchanged."""
+
+    def request(self, method, url, **kw):
+        host = urlsplit(str(url)).netloc.lower()
+        gate = _gate(host)
+        network_tries = 0
+        for attempt in range(len(RETRY_WAITS) + 1):
+            while True:
+                gate.enter()
+                try:
+                    response = super().request(method, url, **kw)
+                    break
+                except (requests.ConnectionError, requests.Timeout):
+                    network_tries += 1
+                    if network_tries > NETWORK_RETRIES:
+                        raise
+                finally:
+                    gate.leave()
+                time.sleep(1.0)
+            if response.status_code not in RETRY_STATUS or attempt == len(RETRY_WAITS):
+                return response
+            wait = _retry_after(response)
+            wait = RETRY_WAITS[attempt] if wait is None else max(wait, 0.5)
+            response.close()
+            if response.status_code == 429:          # the server is counting our requests: fewer at once from here on
+                gate.slow_down(wait)
+                with _gates_guard:
+                    pushbacks[host] = pushbacks.get(host, 0) + 1
+            else:
+                time.sleep(wait)
+        return response
+
 
 def _session() -> requests.Session:
     """One HTTP session per thread. It keeps the connection to a server open, so the next request to the same server skips
     the connection and TLS handshake (a large share of the time for a small JSON request)."""
     if not hasattr(_local, "session"):
-        _local.session = requests.Session()
+        _local.session = _Session()
         _local.session.headers.update(UA)
     return _local.session
+
+
+# ----------------------------------------------------------------------------- postings whose text is already stored
+def use_known(known) -> None:
+    """For the thread that calls it: the ids of the postings already stored with their text (or None). A reader working in that thread
+    then skips turning those postings' HTML into text, which is most of the work of reading a board and would be thrown away when the
+    posting is stored (a stored text is never replaced). Only the fetch sets this, and only in its own reader threads."""
+    _local.known = known
+
+
+def have_text(job_id: str) -> bool:
+    """True when this posting's text is already stored, so there is no need to build it again."""
+    known = getattr(_local, "known", None)
+    return known is not None and job_id in known
 
 
 def _get(url: str, **kw):
@@ -241,10 +358,11 @@ def fetch_greenhouse(slug: str) -> list[Job]:
     data = _get(f"https://boards-api.greenhouse.io/v1/boards/{slug}/jobs", params={"content": "true"})
     jobs = []
     for j in data.get("jobs", []):
-        desc = strip_html(j.get("content", ""))
-        lo, hi = extract_pay(desc)
+        job_id = f"gh:{slug}:{j['id']}"
+        desc = "" if have_text(job_id) else strip_html(j.get("content", ""))
+        lo, hi = extract_pay(desc) if desc else (None, None)
         jobs.append(Job(
-            id=f"gh:{slug}:{j['id']}", source="greenhouse", company=slug,
+            id=job_id, source="greenhouse", company=slug,
             title=j.get("title", ""), location=(j.get("location") or {}).get("name", ""),
             url=j.get("absolute_url", ""), posted=(j.get("first_published") or j.get("updated_at") or "")[:10] or None,
             description=desc, pay_min=lo, pay_max=hi,
@@ -257,18 +375,20 @@ def fetch_lever(slug: str) -> list[Job]:
     data = _get(f"https://api.lever.co/v0/postings/{slug}", params={"mode": "json"})
     jobs = []
     for j in data:
-        desc = strip_html(j.get("description", "")) or j.get("descriptionPlain") or ""
-        for lst in j.get("lists", []) or []:
+        job_id = f"lv:{slug}:{j['id']}"
+        known = have_text(job_id)
+        desc = "" if known else strip_html(j.get("description", "")) or j.get("descriptionPlain") or ""
+        for lst in ([] if known else j.get("lists", []) or []):
             desc += "\n\n### " + (lst.get("text") or "").strip(": ") + "\n\n" + strip_html(lst.get("content", ""))
         lo = hi = None
         sr = j.get("salaryRange") or {}
         if sr.get("min") and sr.get("max") and (sr.get("interval") or "").lower().startswith("per-year"):
             lo, hi = int(sr["min"]), int(sr["max"])
-        if lo is None:
+        if lo is None and not known:
             lo, hi = extract_pay(desc)
         cats = j.get("categories") or {}
         jobs.append(Job(
-            id=f"lv:{slug}:{j['id']}", source="lever", company=slug,
+            id=job_id, source="lever", company=slug,
             title=j.get("text", ""), location=cats.get("location") or "",
             url=j.get("hostedUrl", ""), posted=_iso_from_ms(j.get("createdAt")),
             description=desc.strip(), pay_min=lo, pay_max=hi,
@@ -281,19 +401,21 @@ def fetch_ashby(slug: str) -> list[Job]:
     data = _get(f"https://api.ashbyhq.com/posting-api/job-board/{slug}", params={"includeCompensation": "true"})
     jobs = []
     for j in data.get("jobs", []):
-        desc = strip_html(j.get("descriptionHtml", "")) or j.get("descriptionPlain") or ""
+        job_id = f"ab:{slug}:{j['id']}"
+        known = have_text(job_id)
+        desc = "" if known else strip_html(j.get("descriptionHtml", "")) or j.get("descriptionPlain") or ""
         lo = hi = None
         for comp in (j.get("compensation") or {}).get("summaryComponents", []) or []:
             if (comp.get("compensationType") or "").lower() == "salary" and (comp.get("interval") or "").lower().startswith("1 year"):
                 if comp.get("minValue") and comp.get("maxValue"):
                     lo, hi = int(comp["minValue"]), int(comp["maxValue"])
-        if lo is None:
+        if lo is None and not known:
             lo, hi = extract_pay(desc)
         loc = j.get("location") or ""
         if j.get("isRemote") and "remote" not in loc.lower():
             loc = f"{loc} (Remote)".strip()
         jobs.append(Job(
-            id=f"ab:{slug}:{j['id']}", source="ashby", company=slug,
+            id=job_id, source="ashby", company=slug,
             title=j.get("title", ""), location=loc, url=j.get("jobUrl", ""),
             posted=(j.get("publishedAt") or "")[:10] or None,
             description=desc, pay_min=lo, pay_max=hi,
