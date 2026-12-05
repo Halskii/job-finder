@@ -363,3 +363,17 @@ retailers:
   warbyparker:
     enabled: true
     pages: 3
+
+# The apply agent (python main.py apply). Every setting here is optional; these are the defaults.
+# apply:
+#   model: claude-sonnet-5-5       # runs on your Claude plan
+#   effort: medium
+#   tailor: true                  # make a tailored resume and cover letter for each job first
+#   resume_file: resume/My Resume.pdf   # the base resume to upload; by default resume.pdf, else the newest *resume*.pdf in resume/
+#   glassdoor: true               # show the company's Glassdoor rating on the control panel (read in your Chrome; cached 30 days)
+#   glassdoor_cache_days: 30
+#   min_glassdoor_rating: 2.0     # a company rated below this on Glassdoor goes to your Trash without being applied to (0 = off; unknown ratings never block)
+#   summary_model: claude-haiku-5-5  # writes the one-paragraph job summary shown on the control panel
+#   max_applications: 10          # most applications finished per session (each uses a lot of your plan limit)
+#   poll_seconds: 30              # how often it looks at the page for the confirmation after you press Submit
+#   review_timeout_minutes: 90    # give up waiting for a submit on one job after this long

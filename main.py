@@ -854,6 +854,11 @@ def cmd_mark(args, cfg, profile, conn) -> None:
     log(f"Updated {n} job(s).")
 
 
+def cmd_apply(args, cfg, profile, conn) -> None:
+    import apply_agent
+    sys.exit(apply_agent.run(conn, cfg, args))
+
+
 NEEDS_PROFILE = ("run", "profile")   # the only commands that read profile.json; the web app keeps each person's profile in their own folder
 
 
@@ -910,6 +915,16 @@ def main() -> None:
     w.add_argument("--retail", action="store_true", help="a retailer: also search it with retail_titles (store, warehouse and other hourly jobs)")
     cc = sub.add_parser("claude-check", help="say whether Claude calls use your API key or your Claude plan, and with the plan make one tiny request to prove it works")
     cc.add_argument("--no-call", action="store_true", help="only check that Claude Code is installed and signed in; make no request")
+    ap_ = sub.add_parser("apply", help="open the report's jobs one by one in Chrome, fill in each application, stop before Submit for your review, then log it in the tracker")
+    ap_.add_argument("--limit", type=int, help="most applications to finish this session (default: apply.max_applications in config.yaml, 10)")
+    ap_.add_argument("--min-score", type=int, help="only jobs scoring at least this (default: report_min_score)")
+    ap_.add_argument("--job", help="apply to one job only: part of its ID from the report")
+    ap_.add_argument("--no-tailor", action="store_true", help="use your base resume.pdf; do not make a tailored resume and cover letter first")
+    ap_.add_argument("--dry-run", action="store_true", help="only list the jobs it would work on, in order")
+    ap_.add_argument("--no-panel", action="store_true", help="no control-panel page; use the keyboard (s, d, f, q) instead")
+    ap_.add_argument("--no-open", action="store_true", help="start the control panel but do not open it in your browser")
+    sub.add_parser("apply-check", help="test the apply agent's pieces (Claude sign-in, applicant.yaml, resume, Chrome connection) without applying to anything")
+    sub.add_parser("apply-stop", help="tell a running `apply` to stop (from another window)")
     args = ap.parse_args()
 
     if not (ROOT / "config.yaml").exists():
@@ -920,13 +935,17 @@ def main() -> None:
     load_env()
     if args.cmd == "claude-check":      # needs no database
         sys.exit(cmd_claude_check(args))
+    if args.cmd in ("apply-check", "apply-stop"):      # need no database either
+        import apply_agent
+        import tailor
+        sys.exit(apply_agent.check({"apply": tailor.config_value("apply", {})}) if args.cmd == "apply-check" else apply_agent.stop_request())
     conn = db.connect()
     cfg = discovery.load_config(ROOT, conn)
     profile = json.loads((ROOT / "profile.json").read_text(encoding="utf-8")) if (ROOT / "profile.json").exists() else {}
     # Every command takes the same four arguments, even those that ignore some of them.
     {"run": cmd_run, "list": cmd_list, "mark": cmd_mark, "profile": cmd_profile,
      "discover": cmd_discover, "workday-add": cmd_workday_add, "crawl": cmd_crawl, "reformat": cmd_reformat,
-     "fetch": cmd_fetch, "invite": cmd_invite, "usage": cmd_usage, "rescore": cmd_rescore}[args.cmd](args, cfg, profile, conn)
+     "fetch": cmd_fetch, "invite": cmd_invite, "usage": cmd_usage, "rescore": cmd_rescore, "apply": cmd_apply}[args.cmd](args, cfg, profile, conn)
 
 
 if __name__ == "__main__":

@@ -1,0 +1,50 @@
+# applicant.example.yaml: copy to applicant.yaml and fill in. applicant.yaml is kept out of git (it holds personal details).
+# The apply agent types these answers into applications. Anything not listed here is treated as UNKNOWN: it is left empty and flagged for you.
+# Never put a Social Security number, birth date, ID number, bank detail or password here; the agent leaves those fields for you.
+
+contact:
+  first_name: ""
+  middle_name: ""
+  last_name: ""
+  preferred_name: ""
+  email: ""
+  phone: ""
+  address: {street: "", city: "", state: "", zip: ""}
+links: {linkedin: "", github: "", website: ""}
+work_authorization:
+  authorized_us: true            # legally authorized to work in the US
+  needs_sponsorship: false       # now or in the future
+  clearance: none
+preferences:
+  salary_target: ""
+  salary_minimum: ""
+  salary_answer_style: ""        # how to answer "expected salary" fields
+  work_setup: []                 # remote / hybrid / onsite
+  locations: ""
+  relocate: ""
+  start_date: ""
+  travel_percent: ""
+  contract_ok: ""
+  part_time_ok: ""
+employment:
+  currently_employed: false
+  reason_for_leaving: ""
+  ever_terminated: ""
+  salary_history: "decline"
+  may_contact_employers: ""
+  references: []                 # name, title, company, relationship, email, phone
+screening:
+  heard_about_us: ""
+  relatives_at_companies: ""
+  restrictive_agreements: ""
+  background_check_ok: ""
+  age_18_plus: true
+skills_years: {}                 # e.g. Java: 3. A skill not listed here is never claimed.
+total_years_software: ""
+eeo: {gender: "decline to answer", race: "decline to answer", veteran: "decline to answer", disability: "decline to answer"}
+permissions:
+  tick_certification: true
+  tick_privacy_notice: true
+writing: {emphasize: "", avoid: "", tone: ""}
+avoid: {companies: [], industries: [], locations: []}
+accounts_signed_in: []           # sites where you are already signed in in Chrome

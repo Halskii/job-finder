@@ -108,6 +108,9 @@ You can call the virtual environment's Python directly without activating it, fo
 | `python main.py reformat` | Restore the formatting of postings stored as plain text (the viewer also does this in the background) |
 | `python inspect_db.py` | Peek at what is stored (`--where "california"` searches locations, `--odd` lists senior/staff/lead titles that slipped through) |
 | `python main.py claude-check [--no-call]` | Say whether Claude calls use your API key or your Claude plan; with the plan, check the sign-in and make one tiny request (see "Using your Claude plan") |
+| `python main.py apply [--limit N] [--min-score N] [--job ID] [--no-tailor] [--dry-run] [--no-panel]` | Fill in applications from the report in your Chrome, stop before Submit for your review, then log each in the tracker (see "Applying with the agent") |
+| `python main.py apply-check` | Test the apply agent's Claude sign-in, `applicant.yaml`, `resume.pdf` and Chrome connection |
+| `python main.py apply-stop` | Stop a running `apply` from another window |
 | `python -m unittest` | Run the offline tests (no network, no API key) |
 
 Statuses: `new, saved, applied, skipped, interview, offer, accepted, rejected, withdrawn`. Jobs marked anything other than `new` or `saved` are excluded from future reports. Every status from `applied` onward (`applied, interview, offer, accepted, rejected, withdrawn`) counts the job as an application in the tracker.
@@ -131,6 +134,18 @@ Each source prints one line, for example `greenhouse stripe 747 postings`, or `s
 `Fetched | title match | after location | excluded locations | already seen | duplicates | dropped by full location | too old | below pay | NEW`
 
 Each number is how many postings were left or dropped at that step; `NEW` is what was stored this run. `dropped by full location` counts Workday postings whose list said only "6 Locations"; the full posting is fetched, its real places are checked against `us_only` and `exclude_locations`, and it is dropped if none are allowed. The `Time:` line after it shows how long listing the sources and reading full postings each took. After scoring it prints the tokens used and an estimated cost (from `scoring.price_per_million_tokens` in `config.yaml`, so check it against Anthropic's pricing page).
+
+## Applying with the agent
+
+`python main.py apply` works through the jobs in your report, best score first. For each one it opens the posting in your own Chrome (through Claude Code and the Claude in Chrome extension, signed in with your Claude plan), fills in the application from `applicant.yaml` and your resume, and **stops before the final Submit button**. It never clicks that button. You review the form, click Submit yourself, and when the agent sees the confirmation page it adds the job to your tracker as applied and starts the next one.
+
+- **Setup:** copy `applicant.example.yaml` to `applicant.yaml` and fill it in (it is kept out of git; never put a Social Security number, birth date, ID number, bank detail or password in it). The base resume is `resume.pdf` in the project folder, else the newest PDF with "resume" in its name in the `resume/` folder (or set `apply: resume_file:`). Sign in to the job sites you use in Chrome, then run `python main.py apply-check` to test the Claude sign-in, the files and the Chrome connection. `python main.py apply --dry-run` lists the jobs it would work on.
+- **Order of checks:** for each job the agent first asks the employer's site whether the posting is still listed, then looks up the company's Glassdoor rating, then opens the posting in Chrome and checks that it is open. Only a live posting at an acceptable company gets a tailored resume and cover letter. A company rated **below 2.0** on Glassdoor is moved to your **Trash** (status `skipped`, with a note; restore it from the Trash in the report viewer) and the agent moves on; change the limit with `apply: min_glassdoor_rating:` (0 turns the rule off). A rating that cannot be found never blocks a job.
+- **Control panel card:** each job shows its title, company, location, pay, your match score, a one-paragraph summary of the posting, and the company's **Glassdoor** rating (read from Glassdoor in your own Chrome by a short read-only session, never signed in, and kept 30 days per company in `glassdoor_cache.json`; if Glassdoor shows a login wall or CAPTCHA the card says so and links to the Glassdoor search). A posting that turns out to be dead is removed from your report and moved to your Trash, and the panel tells you the agent moved on. Turn the rating off with `apply: glassdoor: false`.
+- **Tailoring:** unless `apply: tailor: false`, each live job first gets a tailored resume (the same one the viewer's button makes; if that fails it uses your base `resume.pdf`). A **cover letter is only written if the application has a place to upload one**: the agent tells the program when it reaches the upload, the letter is written then, and the agent uploads it and carries on. Forms with no cover letter upload get none.
+- **Flagged, not applied:** email or text verification codes, CAPTCHAs, a login wall, an account to create, a form it cannot complete, or a confirmation that says you must verify first. The job is set to Saved with a note, and the agent moves on. It never enters passwords, ID or bank numbers, and never answers criminal-history questions.
+- **Controls:** a small control panel opens in your browser (it only works on your own computer) with big buttons: **I submitted it**, **Skip this job**, **Flag for later**, **Stop after this job** and **STOP NOW**. It also shows what the agent entered, what it left for you, and any answers it wrote itself, and its tab title says REVIEW NEEDED when a form is waiting. Ctrl+C or `python main.py apply-stop` also stop it at once, and `--no-panel` uses the keyboard (`s`, `d`, `f`, `q` + Enter) instead. What it did is kept in `apply_state.json`, so a job is not worked twice.
+- **Limits:** every application uses a lot of your Claude plan's usage (many browser steps), so a session is capped at `apply: max_applications` (default 10). When the plan limit is reached, the run stops cleanly. Nothing is billed while the usage-credits option is off.
 
 ## Adding more boards
 
@@ -271,6 +286,8 @@ How it works:
 | `filters.py` | Title, location, pay, and age filters, plus the keyword pre-score |
 | `scorer.py` | Claude fit scoring |
 | `claudecli.py` | Claude through your Claude plan: a stand-in for the Anthropic client that runs each call with Claude Code (`claude_backend: plan`) |
+| `apply_agent.py` | The apply agent: fills in applications in your Chrome, stops before Submit, and logs confirmed ones in the tracker |
+| `applicant.example.yaml` | Template for `applicant.yaml`, the answers the apply agent types into applications |
 | `profile_gen.py` | Builds `profile.json` from the resume |
 | `db.py` | PostgreSQL storage (each model's scores are kept apart in `job_scores`): postings shared by all users, and each user's scores, statuses, tracker, interview rounds and prep, kept apart by row-level security in the database. Also cross-source de-duplication |
 | `migrate_sqlite.py` | One-time copy of an old `jobs.db` (SQLite) into PostgreSQL for one user |

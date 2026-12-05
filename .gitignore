@@ -24,3 +24,9 @@ __pycache__/
 
 # Database dumps (they hold people's data)
 *.dump
+
+# Apply agent: personal answers and what it has done
+applicant.yaml
+apply_state.json
+apply.stop
+glassdoor_cache.json
