@@ -15,6 +15,11 @@ Per retailer the table (SITES) holds the sitemap addresses, how to read an addre
   (Walgreens allows it, but the sitemap is enough); only the sitemap and job pages are read.
 - URBN (Urban Outfitters, Anthropologie, Free People, Nuuly): an iCIMS portal whose pages are 20 times lighter with `?in_iframe=1`;
   the brand is the first word of the address.
+- Any other iCIMS portal (`careers-<name>.icims.com`) is one row built by `_icims()`: General Dynamics Mission Systems, Mercury Insurance, AmTrust,
+  Old National Bank and Prime Healthcare. Each portal sets its own robots.txt; these five block only referral, login, candidate, reminder and
+  connect paths (with `*` wildcards) and list their jobs in a sitemap, so `avoid` skips the few postings whose title puts the address on a
+  blocked path. To add one: check `https://<host>/robots.txt` allows `/jobs/` and `https://<host>/sitemap.xml` lists `/jobs/<id>/<title>/job`.
+  A portal whose robots.txt blocks everything (SPA, a defense contractor) is left out.
 - Ross: dates are MM/DD/YYYY; ross.avature.net (the apply side) is never called; the page marks its JSON-LD script with `ld&#x2B;json`.
 - IKEA lists every country: a posting's country is only in its page, so a foreign posting is dropped after it is read (its place
   then names the country) and the sitemap's city is kept as the place until then.
@@ -32,7 +37,7 @@ import re
 import time
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
-from urllib.parse import unquote, urljoin
+from urllib.parse import unquote, urljoin, urlsplit
 
 import filters
 import sources
@@ -61,11 +66,22 @@ class Site:
     brands: tuple = ()              # (first word(s) of the address, company): a retailer with several banners
     reader: str = "jsonld"          # how to read a job page: "jsonld" or "publix"
     company_from: str = ""          # where the filler finds the banner: "org" (Gap) or "industry" (NAPA); else the label stays
+    avoid: str = ""                 # regex of the path of an address robots.txt blocks (iCIMS: a title with "candidate" in it); such addresses are skipped
 
 
 # Radancy: /job/<city>/<title>/<site id>/<job id>
 def _radancy(prefix: str = "") -> str:
     return prefix + r"/job/(?P<city>[^/]+)/(?P<slug>[^/]+)/\d+/(?P<id>\d+)"
+
+
+# iCIMS portals: /jobs/<id>/<title>/job, read with ?in_iframe=1 (the page without the frame around it). Their robots.txt blocks /jobs/referral,
+# /jobs/login, /jobs/candidate, /jobs/reminder and, with a `*`, any /jobs/ path that has referral, login or candidate in it.
+_ICIMS_JOB = r"/jobs/(?P<id>\d+)/(?P<slug>[^/]+)/job"
+_ICIMS_AVOID = r"^/jobs/(?:.*(?:referral|login|candidate)|reminder)"
+
+
+def _icims(label: str, host: str, **kw) -> Site:
+    return Site(label, (f"https://{host}/sitemap.xml",), _ICIMS_JOB, suffix="?in_iframe=1", avoid=_ICIMS_AVOID, **kw)
 
 
 SITES: dict[str, Site] = {
@@ -76,7 +92,7 @@ SITES: dict[str, Site] = {
     "bathandbodyworks": Site("Bath & Body Works", ("https://careers.bathandbodyworks.com/sitemap.xml",),
                              r"/(?P<slug>[^/]+)/job/(?P<id>[A-Za-z0-9]+)", children=r"-en\.xml$"),
     "urbn": Site("URBN", ("https://homeoffice-na-urbn.icims.com/sitemap.xml",), r"/jobs/(?P<id>\d+)/(?P<slug>[^/]+)/job",
-                 suffix="?in_iframe=1", brands=(("urban-outfitters", "Urban Outfitters"), ("uo", "Urban Outfitters"),
+                 suffix="?in_iframe=1", avoid=_ICIMS_AVOID, brands=(("urban-outfitters", "Urban Outfitters"), ("uo", "Urban Outfitters"),
                                                 ("anthropologie", "Anthropologie"), ("free-people", "Free People"), ("fp", "Free People"),
                                                 ("nuuly", "Nuuly"), ("terrain", "Terrain"))),
     "ross": Site("Ross Stores", ("https://jobs.rossstores.com/sitemap.xml",), r"/search/jobdetails/(?P<slug>[^/]+)/(?P<id>[0-9a-fA-F-]{36})",
@@ -97,6 +113,17 @@ SITES: dict[str, Site] = {
     # Not a retailer: a large employer whose English-language career site lists its jobs in a sitemap (robots.txt allows everything).
     "fidelity": Site("Fidelity Investments", ("https://jobs.fidelity.com/sitemap.xml",), r"/en/jobs/(?P<id>\d+)/(?P<slug>[^/?#]+)",
                      country="United States"),
+    # More iCIMS portals (robots.txt and sitemap checked for each).
+    "gdms": _icims("General Dynamics Mission Systems", "careers-gdms.icims.com"),
+    "mercuryinsurance": _icims("Mercury Insurance", "careers-mercuryinsurance.icims.com"),
+    "amtrust": _icims("AmTrust Financial", "careers-amtrustgroup.icims.com"),
+    "oldnational": _icims("Old National Bank", "careers-oldnational.icims.com"),
+    "primehealthcare": _icims("Prime Healthcare", "careers-primehealthcare.icims.com"),
+    # From Forbes' best employers for tech workers 2026 (robots.txt and sitemap read for each).
+    "cooperhealth": _icims("Cooper University Health Care", "careers-cooperhealth.icims.com"),
+    "commonspirit": _icims("CommonSpirit Health", "careers-commonspirit.icims.com"),
+    "ibex": _icims("IBEX Global", "uscareers-ibex.icims.com"),
+    "canon": _icims("Canon U.S.A.", "external-canoncareers.icims.com"),
 }
 
 
@@ -166,6 +193,8 @@ def parse_sitemap(site: Site, entries: list[tuple[str, str]], search_terms: list
         m = job_re.match(address)
         if not m or m.group("id") in seen or (modified[:4].isdigit() and modified[:10] < oldest):
             continue
+        if site.avoid and re.search(site.avoid, unquote(urlsplit(address).path), re.I):
+            continue                                              # a page the site's robots.txt blocks
         slug = unquote(m.group("slug")).lower()
         if site.cut:
             slug = re.sub(site.cut, "", slug)

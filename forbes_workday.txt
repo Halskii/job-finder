@@ -1,0 +1,32 @@
+# Workday career sites from Forbes' America's Best Employers for Tech Workers 2026.
+# Run: python main.py workday-add --file forbes_workday.txt
+# Each site's robots.txt was read on 2026-11-25: its job site path is allowed (the file only disallows /refreshFacet/ and other, different site paths).
+# Left out for now: Stanley Black & Decker (robots.txt could not be read), University of Pennsylvania and Prisma Health (myworkdaysite.com, which workday-add does not take), BlueCross BlueShield of South Carolina (robots.txt not read).
+Samsung Electronics | https://sec.wd3.myworkdayjobs.com/Samsung_Careers
+Banner Health | https://bannerhealth.wd108.myworkdayjobs.com/Careers
+Houston Methodist | https://houstonmethodist.wd12.myworkdayjobs.com/GTI
+Cleveland Clinic | https://ccf.wd1.myworkdayjobs.com/ClevelandClinicCareers
+F5 Networks | https://ffive.wd5.myworkdayjobs.com/f5jobs
+Vanderbilt University Medical Center | https://vumc.wd1.myworkdayjobs.com/vumccareers
+Great American Insurance | https://gaig.wd1.myworkdayjobs.com/GAIG_External
+Airbus | https://ag.wd3.myworkdayjobs.com/Airbus
+Marathon Petroleum | https://mpc.wd1.myworkdayjobs.com/MPCCareers
+Visa | https://visa.wd5.myworkdayjobs.com/Visa
+LCMC Health | https://lcmchealth.wd1.myworkdayjobs.com/LCMCHealth
+Memorial Sloan Kettering Cancer Center | https://msk.wd108.myworkdayjobs.com/MSKCC_Careers_Primary
+AdventHealth | https://adventhealth.wd12.myworkdayjobs.com/AH_External_Career_Site
+Atmos Energy | https://atmosenergy.wd108.myworkdayjobs.com/External_Career_Site
+KeyBank | https://keybank.wd5.myworkdayjobs.com/External_Career_Site
+Mass General Brigham | https://massgeneralbrigham.wd1.myworkdayjobs.com/MGBExternal
+Amadeus IT Group | https://amadeus.wd502.myworkdayjobs.com/jobs
+DICK'S Sporting Goods | https://dickssportinggoods.wd1.myworkdayjobs.com/DSG
+American Fidelity | https://americanfidelity.wd5.myworkdayjobs.com/External
+American Automobile Association (AAA) | https://acg.wd1.myworkdayjobs.com/Careers
+Allina Health | https://allina.wd5.myworkdayjobs.com/External
+TD Bank | https://td.wd3.myworkdayjobs.com/TD_Bank_Careers
+OhioHealth | https://ohiohealth.wd5.myworkdayjobs.com/OhioHealthJobs
+Avera | https://avera.wd5.myworkdayjobs.com/avera-careers
+Choice Hotels International | https://choicehotels.wd5.myworkdayjobs.com/External
+American Express Global Business Travel | https://travelhrportal.wd1.myworkdayjobs.com/Jobs
+Advocate Health | https://aah.wd115.myworkdayjobs.com/External
+Terex | https://terex.wd1.myworkdayjobs.com/terexcareers

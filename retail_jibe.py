@@ -36,6 +36,9 @@ JIBE_SITES = {
     "amd": ("AMD", "https://careers.amd.com", "/careers-home/jobs/{}"),
     "statefarm": ("State Farm", "https://jobs.statefarm.com", "/main/jobs/{}"),
     "garmin": ("Garmin", "https://careers.garmin.com", "/jobs/{}"),
+    # From Forbes' best employers for tech workers 2026 (robots.txt allows everything and asks for crawl-delay 5; the /api/jobs answer was not seen).
+    "firstcitizens": ("First Citizens Bank", "https://jobs.firstcitizens.com", "/jobs/{}"),
+    "generalmills": ("General Mills", "https://careers.generalmills.com", "/careers/jobs/{}"),
 }
 
 

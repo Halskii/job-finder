@@ -43,10 +43,10 @@ class DecidingTests(unittest.TestCase):
     def test_which_sources_can_be_asked(self):
         for jid in ("gh:acme:1", "lv:acme:1", "ab:acme:1", "wd:acme:1", "rp:acme:1", "wk:acme:1", "bb:acme:1", "rc:acme:1", "pn:acme:1", "gm:acme:1"):
             self.assertTrue(liveness.can_check(jid), jid)                       # by the source's own API
-        for jid, source in (("jo:123", "jooble"), ("hm:acme:1", "himalayas"), ("jb:1", "jobicy"), ("rm:1", "remotive"), ("wwr:1", "weworkremotely"),
+        for jid, source in (("jo:123", "jooble"), ("sr:acme:1", "smartrecruiters"), ("hm:acme:1", "himalayas"), ("jb:1", "jobicy"), ("rm:1", "remotive"), ("wwr:1", "weworkremotely"),
                             ("apple:1", "apple"), ("homedepot:1", "homedepot")):
             self.assertTrue(liveness.can_check(jid, source), jid)               # by asking for the posting's own page
-        for jid, source in (("sr:acme:1", "smartrecruiters"), ("manual:abc", "manual"), ("hn:5", "hackernews"), ("usajobs:1", "usajobs"),
+        for jid, source in (("manual:abc", "manual"), ("hn:5", "hackernews"), ("usajobs:1", "usajobs"),
                             ("tx:1", "texas_hhs"), ("az:1", "arizona"), ("ca:1", "california")):
             self.assertFalse(liveness.can_check(jid, source), jid)              # never asked
 
@@ -84,7 +84,12 @@ class DecidingTests(unittest.TestCase):
 
 class FakeResponse:
     def __init__(self, status=200, text="", headers=None):
-        self.status_code, self.text, self.headers, self.closed = status, text, headers or {}, False
+        self.status_code, self.text, self.headers, self.closed, self.encoding = status, text, headers or {}, False, "utf-8"
+
+    def iter_content(self, chunk_size=1):
+        data = self.text.encode("utf-8")
+        for i in range(0, len(data), chunk_size):
+            yield data[i:i + chunk_size]
 
     def close(self):
         self.closed = True
@@ -128,6 +133,20 @@ class PageTests(unittest.TestCase):
             self.assertEqual(state, want, status)
         state, _ = self.ask({url: requests.Timeout("slow")}, page_row(url))
         self.assertEqual(state, "unknown")
+
+    def test_an_expired_smartrecruiters_posting_is_a_200_that_says_so(self):
+        url = "https://site.example/ServiceNow/744000157571919"
+        row = page_row(url, source="smartrecruiters", jid="sr:servicenow:744000157571919")
+        expired = ('<main><meta itemprop="validThrough" content="2026-11-19T23:53:34.611Z"><div class="jobad--empty-state" data-test="empty-state">'
+                   '<h2 class="spl-text-h4 text--center margin--bottom--l">This job has expired</h2></div></main>')
+        live = '<main><h1>Associate Software Engineer</h1><p>Apply now. Jobs that expired are removed.</p></main>'
+        for body, want in ((expired, "closed"), (live, "open"), (" " * 150_000 + expired, "closed")):
+            state, _ = self.ask({url: FakeResponse(200, body)}, row)
+            self.assertEqual(state, want)
+        state, _ = self.ask({url: FakeResponse(404)}, row)
+        self.assertEqual(state, "closed")
+        state, _ = self.ask({url: FakeResponse(200, expired)}, page_row(url, source="himalayas"))
+        self.assertEqual(state, "open")                                       # only the sources known to do this have their page read
 
     def test_only_the_answer_is_read_not_the_page(self):
         url = "https://site.example/jobs/1"
@@ -200,7 +219,7 @@ class PageTests(unittest.TestCase):
 
     def test_a_sweep_records_what_the_pages_say_and_skips_sources_that_are_never_asked(self):
         a, b, c = "https://site.example/jobs/1", "https://site.example/jobs/2", "https://site.example/jobs/3"
-        rows = [page_row(a, jid="hm:a:1"), page_row(b, jid="hm:a:2"), page_row(c, source="smartrecruiters", jid="sr:a:3"),
+        rows = [page_row(a, jid="hm:a:1"), page_row(b, jid="hm:a:2"), page_row(c, source="hackernews", jid="hn:3"),
                 page_row(c, source="usajobs", jid="usajobs:3")]
         session = FakeSession({"https://site.example/robots.txt": FakeResponse(200, ""), a: FakeResponse(200), b: FakeResponse(404), c: FakeResponse(404)})
         recorded = {}

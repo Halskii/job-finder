@@ -8,29 +8,33 @@ requests the fetch makes, and remembers the answer on the shared posting (`close
   Rippling, Workable,         the posting's own detail request: 404 / 410
   BambooHR
 
-Every other source whose postings have a page of their own (Himalayas, Jooble, Jobicy, Remotive, We Work Remotely, each retailer's own career
-site) is asked by requesting the posting's own page: 404 / 410 is gone, a page that loads is open. That request follows the site's robots.txt
-(a page it disallows is never requested, and a Crawl-delay is waited out), follows a redirect only within the same site, and for a retailer
-whose closed postings answer with a redirect (Gap, see retail_sitemap.py) takes the redirect as gone, as its fetch does.
+Every other source whose postings have a page of their own (Himalayas, Jooble, Jobicy, Remotive, We Work Remotely, SmartRecruiters, each
+retailer's own career site) is asked by requesting the posting's own page: 404 / 410 is gone, a page that loads is open. That request follows
+the site's robots.txt (a page it disallows is never requested, and a Crawl-delay is waited out), follows a redirect only within the same site,
+and for a retailer whose closed postings answer with a redirect (Gap, see retail_sitemap.py) takes the redirect as gone, as its fetch does.
+SmartRecruiters answers 200 for a posting that has expired, with "This job has expired" in the page, so for it the page is read for that too.
+(Its API, api.smartrecruiters.com, is a different host whose robots.txt turns programs away, so it is never asked; the posting pages are on
+jobs.smartrecruiters.com, which has no robots.txt.)
 
-Never asked: SmartRecruiters (its robots.txt turns programs away), the government job sites (their robots.txt asks for crawl delays and
-visiting hours of their own), Hacker News (a comment never goes away) and jobs added by hand (they are there for sites that turn programs
-away). Those postings are never marked: not knowing is not the same as closed. A request that fails for any other reason (a timeout, a server
-error, a page behind a login or a bot check) is not an answer either, so the posting is left as it was and asked about again next time. A site
-that keeps a closed posting's page up and answering is read as open: that is the one thing this cannot tell.
+Never asked: the government job sites (their robots.txt asks for crawl delays and visiting hours of their own), Hacker News (a comment never
+goes away) and jobs added by hand (they are there for sites that turn programs away). Those postings are never marked: not knowing is not the
+same as closed. A request that fails for any other reason (a timeout, a server error, a page behind a login or a bot check) is not an answer
+either, so the posting is left as it was and asked about again next time. A site that keeps a closed posting's page up and answering, with
+nothing in it that this knows to look for, is read as open: that is the one thing this cannot tell.
 
 A posting a fetch lists again is open again (see db.py and ingest.py), so a mistake here does not last.
 
 Taken-down jobs are left out of the matches (db.top) and are not scored (pipeline.pending): they stay in the Saved list and the tracker, marked."""
 from __future__ import annotations
 
+import re
 import time
 from urllib.parse import urljoin, urlsplit
-from urllib.robotparser import RobotFileParser
 
 import requests
 
 import reformat
+import robotsrules
 import sources
 from errors import log
 
@@ -39,9 +43,13 @@ CHECKABLE = set(reformat.BOARDS) | {"wd", "rp", "wk", "bb"}   # the id prefixes 
 RECHECK_AFTER = 20 * 3600     # a posting asked about more recently than this is not asked about again
 BLOCKED_AFTER = 6             # a Workday site with this many jobs all answering 403 is refusing us, not closed: nothing is marked there
 DELAY = 0.4                   # seconds between requests (the same politeness as a fetch)
-NOT_ASKED = {"sr", "hn", "manual"}   # id prefixes never asked: SmartRecruiters (robots.txt), Hacker News (a comment), jobs added by hand
+NOT_ASKED = {"hn", "manual"}   # id prefixes never asked: Hacker News (a comment), jobs added by hand
 MAX_HOPS = 3                  # redirects followed when asking a posting's own page
 AGENT = "job-finder"          # the name robots.txt rules are read for (the start of sources.UA)
+# A page that answers 200 for a posting that is gone, and the words the page then carries: {source: pattern}. Only the sources listed here have
+# their page read (up to MAX_PAGE bytes); for the others the answer's headers are all that is looked at.
+EXPIRED = {"smartrecruiters": re.compile(r'jobad--empty-state[^>]*>\s*<h2[^>]*>\s*This job has expired', re.I)}
+MAX_PAGE = 400_000            # bytes of a page read when looking for those words (an expired SmartRecruiters page is about 100 KB)
 _robots: dict = {}            # {site: parsed robots.txt, True when it has none, None when it could not be read}; cleared at the start of each sweep
 
 
@@ -67,7 +75,7 @@ def can_check(job_id: str, source: str = "") -> bool:
     prefix = prefix_of(job_id)
     if prefix in CHECKABLE:
         return True
-    return prefix not in NOT_ASKED and source != "smartrecruiters" and not _is_government(source)
+    return prefix not in NOT_ASKED and not _is_government(source)
 
 
 def _rules(origin: str):
@@ -82,7 +90,7 @@ def _rules(origin: str):
         log.warning("Could not read %s/robots.txt: %s", origin, ex)
     else:
         if r.status_code == 200:
-            rules = RobotFileParser()
+            rules = robotsrules.Robots()
             rules.parse(r.text.splitlines())
         elif r.status_code < 500:
             rules = True
@@ -102,7 +110,7 @@ def _crawl_pause(url: str) -> None:
     """Wait out a Crawl-delay the site's robots.txt asks for, beyond the pause the sweep already makes between requests."""
     parts = urlsplit(url)
     rules = _robots.get(f"{parts.scheme}://{parts.netloc}")
-    wait = rules.crawl_delay(AGENT) if isinstance(rules, RobotFileParser) else None
+    wait = rules.crawl_delay(AGENT) if isinstance(rules, robotsrules.Robots) else None
     if wait and wait > DELAY:
         time.sleep(wait - DELAY)
 
@@ -112,6 +120,17 @@ def _follows_redirects(source: str) -> bool:
     import retail_sitemap
     site = retail_sitemap.SITES.get(source)
     return True if site is None else bool(site.follow)
+
+
+def _read(response, limit: int) -> str:
+    """The start of an answer's page, at most `limit` bytes."""
+    chunks, size = [], 0
+    for chunk in response.iter_content(chunk_size=65536):
+        chunks.append(chunk)
+        size += len(chunk)
+        if size >= limit:
+            break
+    return b"".join(chunks).decode(response.encoding or "utf-8", errors="replace")
 
 
 def check_page(row) -> str:
@@ -124,8 +143,10 @@ def check_page(row) -> str:
     for _ in range(MAX_HOPS + 1):
         if not _allowed(url):
             return UNKNOWN
+        marker = EXPIRED.get(_source_of(row))
         try:
             r = sources._session().get(url, timeout=sources.TIMEOUT, allow_redirects=False, stream=True)
+            body = _read(r, MAX_PAGE) if marker and 200 <= r.status_code < 300 else ""
             r.close()
         except requests.RequestException as ex:
             log.warning("Could not check %s: %s", row["id"], ex)
@@ -135,7 +156,7 @@ def check_page(row) -> str:
         if code in (404, 410):
             return CLOSED
         if 200 <= code < 300:
-            return OPEN
+            return CLOSED if marker and marker.search(body) else OPEN
         if 300 <= code < 400:
             if not follow:
                 return CLOSED

@@ -1,0 +1,385 @@
+# Major employers that hire software engineers, by industry. One name per line, # starts a comment.
+# Use with:  python main.py discover --file companies.txt           (shows what it finds, saves nothing)
+#            python main.py discover --file companies.txt --add     (saves the boards it finds)
+# discover only finds boards on Greenhouse, Lever and Ashby. Many large employers use Workday or their own career site instead, so most of
+# these will come back "not found": that does not mean they are not hiring. For those, use  python main.py workday-add "<careers page URL>".
+
+# --- Big tech and software
+Stripe
+Datadog
+Dropbox
+Pinterest
+Reddit
+Snap
+Lyft
+DoorDash
+Instacart
+Uber
+Airbnb
+Square
+Block
+Shopify
+Atlassian
+Asana
+Slack
+Zoom
+Twilio
+Okta
+Cloudflare
+Fastly
+Snowflake
+Databricks
+Confluent
+HashiCorp
+MongoDB
+Elastic
+Splunk
+New Relic
+PagerDuty
+Dynatrace
+CrowdStrike
+Palo Alto Networks
+Zscaler
+SentinelOne
+Rubrik
+Cohesity
+Nutanix
+VMware
+Box
+DocuSign
+HubSpot
+Zendesk
+Intercom
+Squarespace
+Wix
+GoDaddy
+Etsy
+eBay
+Wayfair
+Chewy
+Peloton
+Roblox
+Unity
+Epic Games
+Riot Games
+Discord
+Twitch
+Spotify
+Duolingo
+Coursera
+Chegg
+Quizlet
+Canva
+Figma
+Notion
+Airtable
+Miro
+Webflow
+Vercel
+Netlify
+GitHub
+GitLab
+JFrog
+Postman
+Samsara
+Toast
+Procore
+Autodesk
+Intuit
+Workday
+ServiceNow
+Salesforce
+Adobe
+Oracle
+SAP
+Cisco
+Juniper Networks
+Arista Networks
+NetApp
+Pure Storage
+Western Digital
+Seagate
+Micron
+Qualcomm
+Broadcom
+Nvidia
+AMD
+Intel
+Marvell
+Analog Devices
+Texas Instruments
+# --- AI
+OpenAI
+Anthropic
+Scale AI
+Cohere
+Mistral AI
+Perplexity
+Hugging Face
+Runway
+Character AI
+Glean
+Harvey
+Sierra
+Cursor
+Anysphere
+Replit
+Weights and Biases
+Anyscale
+Pinecone
+# --- Finance, banking, payments, insurance
+Capital One
+JPMorgan Chase
+Goldman Sachs
+Morgan Stanley
+Citi
+Wells Fargo
+Bank of America
+US Bank
+PNC
+Truist
+Fifth Third
+Regions Financial
+Ally Financial
+Discover
+American Express
+Visa
+Mastercard
+PayPal
+Venmo
+Affirm
+Klarna
+Chime
+SoFi
+Robinhood
+Coinbase
+Kraken
+Plaid
+Brex
+Ramp
+Mercury
+Marqeta
+Adyen
+Fiserv
+FIS
+Jack Henry
+Broadridge
+SS&C
+BlackRock
+Vanguard
+Fidelity
+Charles Schwab
+State Street
+Northern Trust
+T. Rowe Price
+Two Sigma
+Citadel
+Jane Street
+Hudson River Trading
+Jump Trading
+DRW
+IMC Trading
+Optiver
+Susquehanna
+Bloomberg
+S&P Global
+Moody's
+MSCI
+Nasdaq
+Intercontinental Exchange
+CME Group
+Cboe
+State Farm
+Allstate
+Progressive
+GEICO
+USAA
+Liberty Mutual
+Travelers
+Chubb
+AIG
+MetLife
+Prudential
+Lincoln Financial
+Principal Financial
+Nationwide
+Northwestern Mutual
+New York Life
+MassMutual
+Aflac
+Lemonade
+Root Insurance
+Oscar Health
+# --- Healthcare, pharma, biotech
+UnitedHealth Group
+Optum
+Elevance Health
+Cigna
+Humana
+Centene
+CVS Health
+Walgreens
+HCA Healthcare
+Kaiser Permanente
+Epic Systems
+Teladoc
+Hims and Hers
+Ro
+Tempus
+Flatiron Health
+Veeva
+Illumina
+Pfizer
+Johnson and Johnson
+Merck
+AbbVie
+Eli Lilly
+Moderna
+Medtronic
+Boston Scientific
+Abbott
+Philips
+GE Healthcare
+Zocdoc
+Doximity
+# --- Retail, consumer, logistics, travel
+Amazon
+Walmart
+Target
+Costco
+Home Depot
+Lowe's
+Best Buy
+Nike
+Adidas
+Starbucks
+McDonald's
+Chipotle
+Domino's
+Uber Eats
+FedEx
+UPS
+XPO
+C.H. Robinson
+J.B. Hunt
+Flexport
+Expeditors
+Delta Air Lines
+United Airlines
+American Airlines
+Southwest Airlines
+JetBlue
+Booking.com
+Expedia
+Marriott
+Hilton
+Hyatt
+Carnival
+Royal Caribbean
+Vacasa
+Sabre
+# --- Telecom, media, entertainment
+AT&T
+Verizon
+T-Mobile
+Comcast
+Charter Communications
+Dish
+Netflix
+Disney
+Warner Bros Discovery
+Paramount
+Fox
+NBCUniversal
+Sirius XM
+iHeartMedia
+The New York Times
+Gannett
+Thomson Reuters
+Gartner
+Nielsen
+# --- Automotive, aerospace, defense, energy, industrial
+General Motors
+Ford
+Tesla
+Rivian
+Lucid
+Waymo
+Aurora
+Zoox
+Stellantis
+Toyota
+Honda
+Hyundai
+Bosch
+Aptiv
+Lockheed Martin
+Raytheon
+RTX
+Northrop Grumman
+General Dynamics
+Boeing
+L3Harris
+Leidos
+SAIC
+Booz Allen Hamilton
+CACI
+Anduril
+Palantir
+SpaceX
+Blue Origin
+Rocket Lab
+Relativity Space
+Honeywell
+3M
+GE
+GE Vernova
+Siemens
+Emerson
+Rockwell Automation
+Caterpillar
+John Deere
+Cummins
+Schneider Electric
+ABB
+Exxon Mobil
+Chevron
+ConocoPhillips
+Shell
+Halliburton
+Schlumberger
+NextEra Energy
+Duke Energy
+Southern Company
+Dominion Energy
+ERCOT
+Oncor
+CenterPoint Energy
+Enphase
+Sunrun
+ChargePoint
+# --- Consulting, services, education, public sector contractors
+Accenture
+Deloitte
+PwC
+EY
+KPMG
+McKinsey
+Boston Consulting Group
+Slalom
+Thoughtworks
+EPAM
+Cognizant
+Capgemini
+Infosys
+Wipro
+Tata Consultancy Services
+IBM
+DXC Technology
+Kyndryl
+Unisys
+Pearson
+McGraw Hill
+Instructure
+Blackboard
+Anthology

@@ -1,0 +1,8 @@
+# Greenhouse/Lever boards named in the agents' notes. `python main.py discover --file forbes_discover.txt` checks each and shows an example posting; add --add to save.
+onestream
+coupa
+hubspotjobs
+nintendo
+
+epicgames
+sofi

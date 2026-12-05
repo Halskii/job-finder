@@ -46,6 +46,26 @@ PHENOM_SITES = {
     # Not a retailer: a large employer on the same Phenom career site (its robots.txt blocks nothing the search uses).
     "disney": ("https://join.disneycareers.com/global/en", "Disney", "disney"),
     "baesystems": ("https://jobs.baesystems.com/global/en", "BAE Systems", "baesystems"),    # worldwide: the location settings drop the rest
+    # From Forbes' best employers for tech workers 2026. Each one's robots.txt was read (it blocks only apply, chatbot, jobcart and Phenom's own
+    # tracking paths, so `/us/en/search-results` and `/us/en/job/...` are open) and the search page was seen to be a Phenom page. The job list
+    # itself is drawn by script, so a site whose data is not in the page is skipped with a note when it is read.
+    "cchmc": ("https://jobs.cincinnatichildrens.org/us/en", "Cincinnati Children's", "cchmc"),
+    "nyp": ("https://careers.nyp.org/us/en", "NewYork-Presbyterian", "nyp"),
+    "southwest": ("https://careers.southwestair.com/us/en", "Southwest Airlines", "southwest"),
+    "lilly": ("https://careers.lilly.com/us/en", "Eli Lilly", "lilly"),
+    "hartfordhealthcare": ("https://www.hhccareers.org/us/en", "Hartford HealthCare", "hartfordhealthcare"),
+    "memorialhermann": ("https://jobs.memorialhermann.org/us/en", "Memorial Hermann", "memorialhermann"),
+    "atsg": ("https://careers.atsginc.com/us/en", "Air Transport Services Group", "atsg"),
+    "bcg": ("https://careers.bcg.com/us/en", "Boston Consulting Group", "bcg"),
+    "regions": ("https://careers.regions.com/us/en", "Regions Bank", "regions"),
+    "bechtel": ("https://jobs.bechtel.com/us/en", "Bechtel", "bechtel"),
+    "unitedairlines": ("https://careers.united.com/us/en", "United Airlines", "unitedairlines"),
+    "arrow": ("https://careers.arrow.com/us/en", "Arrow Electronics", "arrow"),
+    "commercebank": ("https://careers.commercebank.com/us/en", "Commerce Bank", "commercebank"),
+    "honda": ("https://careers.honda.com/us/en", "American Honda", "honda"),
+    "wellstar": ("https://careers.wellstar.org/us/en", "Wellstar Health System", "wellstar"),
+    "pvh": ("https://careers.pvh.com/us/en", "PVH", "pvh"),
+    "rocket": ("https://careers.rocket.com/us/en", "Rocket Companies", "rocket"),
 }
 # (config key, label for the run log, name of the fetch function here): one line per retailer.
 RETAIL_SOURCES = [("homedepot", "Home Depot", "fetch_homedepot"),
