@@ -21,6 +21,10 @@ Two things make a rescore cheaper than scoring the same jobs one by one:
   window, a restart) loses nothing: the batches keep running on Anthropic's side, and running the same command again collects them
   and applies the scores instead of paying for a second set. Results come back in any order, so each request carries a short id
   that maps back to the job.
+
+With `claude_backend: plan` in config.yaml the calls run through Claude Code on your Claude plan (claudecli.py) and nothing is billed, so
+neither saving applies: the prompt cache is not used and `--batch` is refused. The dollar figures printed are then what the API would have
+charged, as a measure of how much of the plan's usage limits the run takes.
 """
 from __future__ import annotations
 
@@ -298,13 +302,16 @@ def run_batch(client, conn, uid, label: str, model: str, todo: list, pending: di
     return 0
 
 
-def report(tally: Tally, log, first_error: str | None = None, total: int | None = None) -> None:
+def report(tally: Tally, log, first_error: str | None = None, total: int | None = None, plan: bool = False) -> None:
     if tally.ok:
         log(f"Scored {tally.ok:,} of {total or tally.ok + tally.failed:,}" + (f"; {tally.failed:,} failed and kept their old score" if tally.failed else "")
             + f". The verdict changed on {tally.changed:,}, and scores moved {tally.shift / tally.ok:+.1f} points on average.")
     else:
         log(f"Nothing was scored; {tally.failed:,} failed.")
-    log(f"Cost about {money(tally.cost())} at the prices in config.yaml" + (f" ({tally.read:,} of {tally.tin:,} input tokens were read from the cache)." if tally.read else "."))
+    if plan:
+        log(f"Not billed: this ran on your Claude plan (the API would have charged about {money(tally.cost())} at the prices in config.yaml).")
+    else:
+        log(f"Cost about {money(tally.cost())} at the prices in config.yaml" + (f" ({tally.read:,} of {tally.tin:,} input tokens were read from the cache)." if tally.read else "."))
     if first_error:
         log(f"The first problem reported: {first_error}")
     if tally.failed:
@@ -333,6 +340,11 @@ def run(who, *, redo_all: bool = False, limit: int | None = None, dry_run: bool 
     if limits.paused() and not dry_run:
         log(limits.PAUSED + " (limits: paused in config.yaml)")
         return 1
+    plan = getattr(client, "on_plan", False) if client is not None else tailor.backend() == "plan"
+    if batch and plan:
+        log("--batch uses Anthropic's Batch API, which needs an API key, and config.yaml sends Claude calls through your Claude plan "
+            "(claude_backend: plan). Run it without --batch, or set CLAUDE_BACKEND=api for this one command to use the key.")
+        return 1
     scfg = pipeline.scoring_config()
     price = scfg.get("price_per_million_tokens") or {}
 
@@ -351,7 +363,7 @@ def run(who, *, redo_all: bool = False, limit: int | None = None, dry_run: bool 
         todo, looking_at, done = pick(conn, model, redo_all, limit)
         resume_text = main.load_resume(userdata.home(uid))
         plain = estimate(todo, model, price)
-        share = prefix_share(conn, todo, profile, resume_text, settings["min_pay"])
+        share = 0.0 if plan else prefix_share(conn, todo, profile, resume_text, settings["min_pay"])      # the plan sign-in does not use the prompt cache (claudecli.py)
         if share * plain["tokens_in"] < MIN_CACHE_TOKENS:
             share = 0.0
         est = estimate(todo, model, price, share=share, batch=batch)
@@ -360,6 +372,8 @@ def run(who, *, redo_all: bool = False, limit: int | None = None, dry_run: bool 
         log(f"To score: {est['calls']:,}{' (limited)' if limit else ''}. About {est['tokens_in']:,} tokens in and {est['tokens_out']:,} out each, "
             f"about {money(est['cost'])} at the prices in config.yaml"
             + (f" with {' and '.join(extras)} (about {money(est['standard_cost'])} without)." if extras else "."))
+        if plan:
+            log("Nothing is billed for this: it runs on your Claude plan and counts against its usage limits. The dollar figure is what the API would charge.")
         if pending:
             log("A batch from an earlier run is still waiting to be collected; run without --dry-run to collect it.")
         if dry_run or not todo:
@@ -406,7 +420,7 @@ def run(who, *, redo_all: bool = False, limit: int | None = None, dry_run: bool 
             pool.shutdown(wait=True, cancel_futures=True)
             tally.flush()
         if tally.ok:
-            report(tally, log, total=len(old))
+            report(tally, log, total=len(old), plan=plan)
         elif not fatal:
             log(f"Nothing was scored; {tally.failed:,} failed.")
         if fatal:

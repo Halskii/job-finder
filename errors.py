@@ -28,7 +28,7 @@ class BadModelAnswer(UserError, ValueError):
 STATUS = {"internal": 500, "rate_limited": 429, "offline": 502, "claude_down": 502,
           "not_signed_in": 401, "bad_login": 401, "bad_google_token": 401, "email_unverified": 403, "email_taken": 409,
           "too_many_attempts": 429, "google_off": 503, "weak_password": 400, "invalid_email": 400, "busy": 409,
-          "not_invited": 403, "limit_reached": 429, "paused": 503}
+          "not_invited": 403, "limit_reached": 429, "paused": 503, "plan_limit": 429, "timeout": 504}
 
 
 def explain(ex: BaseException) -> tuple[str, str]:

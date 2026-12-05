@@ -14,7 +14,7 @@ import re
 import sys
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import CancelledError, ThreadPoolExecutor, as_completed
 from datetime import date, timedelta
 from pathlib import Path
 from urllib.parse import urlparse
@@ -363,6 +363,54 @@ def require_anthropic() -> None:
                  f"Nothing was fetched. (Fetch only, with no scoring, works without it:  main.py run --no-llm)")
 
 
+PLAN_FATAL = ("no_cli", "cli_failed", "plan_login", "plan_limit", "plan_model")   # claudecli.FATAL: every further call would fail the same way
+
+
+def on_plan() -> bool:
+    """True when config.yaml says `claude_backend: plan`: Claude calls run through Claude Code on your Claude plan, not an API key."""
+    import tailor
+    return tailor.backend() == "plan"
+
+
+def plan_client():
+    """The stand-in client for `claude_backend: plan`, or stop with words for the person when Claude Code is not installed."""
+    import tailor
+    from errors import UserError
+    try:
+        return tailor.make_client()
+    except UserError as ex:
+        sys.exit(ex.message)
+
+
+def cmd_claude_check(args) -> int:
+    """Say which way Claude calls go, and with `claude_backend: plan` prove it works: how Claude Code is signed in, then one tiny real
+    request with the scoring model. Returns the exit code."""
+    import tailor
+    from errors import UserError
+    if not on_plan():
+        log("claude_backend: api. Claude calls use ANTHROPIC_API_KEY (" + ("found" if os.environ.get("ANTHROPIC_API_KEY") else "NOT found") + ") and are billed per token.")
+        log("To use your Claude plan instead, set `claude_backend: plan` in config.yaml.")
+        return 0
+    log("claude_backend: plan. Claude calls run through Claude Code, signed in with your Claude plan.")
+    try:
+        client = tailor.make_client()
+        log(f"Claude Code: {' '.join(client.command)}")
+        info = client.status()
+        log(f"Signed in: yes ({info.get('authMethod')}" + (f", {info['subscriptionType']} plan" if info.get("subscriptionType") else "") + ")")
+        if args.no_call:
+            return 0
+        model = (tailor.config_value("scoring", {}) or {}).get("model", "claude-haiku-5-5")
+        log(f"Asking {model} one short question...")
+        msg = client.messages.create(model=model, system="You are a connection test. Answer with exactly the one word asked for and nothing else.",
+                                     messages=[{"role": "user", "content": "Reply with the single word: ready"}], **scorer.request_options(model))
+        log(f"It answered: {scorer.reply_text(msg).strip()[:80]!r} ({msg.usage.input_tokens:,} tokens in, {msg.usage.output_tokens:,} out)")
+        log("Working. Nothing was billed: the request counts against your plan's usage limits.")
+        return 0
+    except UserError as ex:
+        log(ex.message)
+        return 1
+
+
 def run_cap(limit: int | None, scfg: dict) -> int:
     """How many jobs one `run` may score: `--limit`, else `scoring.max_per_run`, else no cap at all when `limits: unlimited: true`."""
     import limits
@@ -374,7 +422,9 @@ def cmd_run(args, cfg, profile, conn) -> None:
     store what is new, then score the best unscored jobs with Claude and write the report."""
     if not args.no_llm:
         load_env()
-        if os.environ.get("ANTHROPIC_API_KEY"):   # without a key, scoring is skipped anyway
+        if on_plan():
+            plan_client()       # is Claude Code installed? Say so before a long fetch, not after it
+        elif os.environ.get("ANTHROPIC_API_KEY"):   # without a key, scoring is skipped anyway
             require_anthropic()
     log("Fetching postings...")
     t0 = time.time()
@@ -453,13 +503,17 @@ def cmd_run(args, cfg, profile, conn) -> None:
         return
 
     load_env()
-    key = os.environ.get("ANTHROPIC_API_KEY")
-    if not key:
-        log("\nNo ANTHROPIC_API_KEY found (set it in .env or your environment). Skipping scoring.")
-        return
+    plan = on_plan()
+    if plan:
+        client = plan_client()      # Claude Code signed in with your Claude plan (`claude_backend: plan`); no key is needed or used
+    else:
+        key = os.environ.get("ANTHROPIC_API_KEY")
+        if not key:
+            log("\nNo ANTHROPIC_API_KEY found (set it in .env or your environment). Skipping scoring.")
+            return
+        import anthropic
+        client = anthropic.Anthropic(api_key=key, max_retries=6)   # retries rate-limit (429) and overloaded responses with backoff
     # Scoring: the stored jobs that look best by keyword overlap are scored first, up to the per-run limit.
-    import anthropic
-    client = anthropic.Anthropic(api_key=key, max_retries=6)   # retries rate-limit (429) and overloaded responses with backoff
     resume_text = load_resume()
     log(f"Resume context: {'loaded' if resume_text else 'none (add resume.txt)'}")
     scfg = cfg.get("scoring", {})
@@ -471,6 +525,7 @@ def cmd_run(args, cfg, profile, conn) -> None:
     log(f"\nScoring {len(todo)} jobs with {model}, {workers} at a time...")
     t2 = time.time()
     tok_in = tok_out = 0
+    stopped = False      # set when a plan run meets a failure every further call would repeat
 
     def score_one(row):
         return scorer.score_job(client, model, profile, row, cfg.get("min_pay", 0), resume_text)
@@ -487,13 +542,26 @@ def cmd_run(args, cfg, profile, conn) -> None:
                 tok_in += res.get("_in", 0)
                 tok_out += res.get("_out", 0)
                 log(f"  [{i}/{len(todo)}] {res['fit_score']:3d} {res['verdict']:5s} {row['company']} - {row['title']}")
+            except CancelledError:      # not started: a failure that every call would repeat stopped the run (below)
+                continue
             except Exception as e:
+                if plan and getattr(e, "code", None) in PLAN_FATAL:
+                    if not stopped:
+                        stopped = True
+                        log(f"  Stopped: {e}")
+                        for f in futures:
+                            f.cancel()
+                    continue
                 log(f"  [{i}/{len(todo)}] error on {row['title']}: {type(e).__name__}: {str(e)[:80]}")
     log(f"Scoring took {time.time() - t2:.0f}s")
     price = scfg.get("price_per_million_tokens", {})
     cost = tok_in / 1e6 * price.get("input", 0) + tok_out / 1e6 * price.get("output", 0)
-    log(f"\nTokens: {tok_in:,} in / {tok_out:,} out | estimated cost ${cost:.3f} "
-        f"(uses the prices in config.yaml; check Anthropic's pricing page)")
+    if plan:
+        log(f"\nTokens: {tok_in:,} in / {tok_out:,} out | not billed: this ran on your Claude plan and counts against its usage limits "
+            f"(the API would have charged about ${cost:.3f} at the prices in config.yaml)")
+    else:
+        log(f"\nTokens: {tok_in:,} in / {tok_out:,} out | estimated cost ${cost:.3f} "
+            f"(uses the prices in config.yaml; check Anthropic's pricing page)")
     write_report(conn, cfg)
 
 
@@ -678,11 +746,14 @@ def cmd_profile(args, cfg, profile, conn) -> None:
     if not resume_text:
         sys.exit("No resume found. Put resume.pdf in the project folder.")
     load_env()
-    key = os.environ.get("ANTHROPIC_API_KEY")
-    if not key:
-        sys.exit("No ANTHROPIC_API_KEY found (set it in .env or your environment).")
-    import anthropic
-    client = anthropic.Anthropic(api_key=key)
+    if on_plan():
+        client = plan_client()
+    else:
+        key = os.environ.get("ANTHROPIC_API_KEY")
+        if not key:
+            sys.exit("No ANTHROPIC_API_KEY found (set it in .env or your environment).")
+        import anthropic
+        client = anthropic.Anthropic(api_key=key)
     model = cfg.get("profile_model") or cfg.get("scoring", {}).get("model")
     log(f"Reading resume and extracting a profile with {model}...")
     generated = profile_gen.generate(client, model, resume_text)
@@ -814,7 +885,7 @@ def main() -> None:
     rs.add_argument("--all", action="store_true", help="also jobs already scored with this model")
     rs.add_argument("--limit", type=int, help="only the best-scoring N jobs this time (run it again for the next ones)")
     rs.add_argument("--workers", type=int, help="calls made at the same time (default: scoring.workers in config.yaml)")
-    rs.add_argument("--batch", action="store_true", help="use the Batch API: half the price, answers in minutes to hours. Safe to stop; run it again to collect")
+    rs.add_argument("--batch", action="store_true", help="use the Batch API: half the price, answers in minutes to hours. Safe to stop; run it again to collect (needs an API key: not with claude_backend: plan)")
     m = sub.add_parser("mark", help="update a job's status in the tracker")
     m.add_argument("id", help="job id or any unique fragment of it")
     m.add_argument("status")
@@ -837,6 +908,8 @@ def main() -> None:
     w.add_argument("--name", help="label to show for the company (for the single address given)")
     w.add_argument("--gov", action="store_true", help="a government employer (state, city, university): also search it with gov_titles")
     w.add_argument("--retail", action="store_true", help="a retailer: also search it with retail_titles (store, warehouse and other hourly jobs)")
+    cc = sub.add_parser("claude-check", help="say whether Claude calls use your API key or your Claude plan, and with the plan make one tiny request to prove it works")
+    cc.add_argument("--no-call", action="store_true", help="only check that Claude Code is installed and signed in; make no request")
     args = ap.parse_args()
 
     if not (ROOT / "config.yaml").exists():
@@ -845,6 +918,8 @@ def main() -> None:
         sys.exit("profile.json not found. Copy profile.example.json to profile.json and fill in the facts a resume can't "
                  "show (citizenship, clearance, do_not_assume), then run: python main.py profile")
     load_env()
+    if args.cmd == "claude-check":      # needs no database
+        sys.exit(cmd_claude_check(args))
     conn = db.connect()
     cfg = discovery.load_config(ROOT, conn)
     profile = json.loads((ROOT / "profile.json").read_text(encoding="utf-8")) if (ROOT / "profile.json").exists() else {}

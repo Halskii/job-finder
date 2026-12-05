@@ -29,6 +29,12 @@ limits:
   unlimited: true       # this branch is for one person's own use: no caps (the two lines above apply only if this is false)
 request_delay: 0.4        # seconds between HTTP requests (be polite to job boards)
 
+# Where Claude calls go. api = the key in ANTHROPIC_API_KEY, billed per token (the default, and what a deployed site must use).
+# plan = through the Claude Code program signed in with your Claude plan (Pro, Max, Ultra), for a copy only you use: nothing is billed per
+# token, and the calls count against the plan's usage limits. Interview prep and `rescore --batch` still need the API key.
+# Check it with: python main.py claude-check    (see "Using your Claude plan" in the README)
+claude_backend: api
+# claude_cli: {command: claude, parallel: 4, timeout_seconds: 600}   # only with plan: where the program is, how many run at once, how long one answer may take
 profile_model: claude-sonnet-5-5   # used by `main.py profile` to read resume.pdf
 tailor_model: claude-fable-5-1     # used by the viewer's "Tailor resume" and "Cover letter" buttons
 # Where the Tailor resume and Cover letter buttons save their PDF and Word files. Leave these out to use each person's own Optimized Resumes folder (right for a server).

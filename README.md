@@ -57,13 +57,32 @@ Put your resume in the project folder as `resume.pdf` (a `resume.txt` or `resume
 
 | Key | Needed for |
 |---|---|
-| `ANTHROPIC_API_KEY` | Scoring and `main.py profile`. Without it, `run` still fetches and stores jobs |
+| `ANTHROPIC_API_KEY` | Scoring and `main.py profile`. Without it, `run` still fetches and stores jobs. Not needed for those with `claude_backend: plan` (see "Using your Claude plan" below) |
 | `DATABASE_URL`, `TEST_DATABASE_URL` | The PostgreSQL databases (see Setup). The second is only for running the tests |
 | `GOOGLE_CLIENT_ID` | Optional. Turns on the "Continue with Google" button (see Accounts). A public value, not a secret |
 | `USAJOBS_API_KEY` and `USAJOBS_EMAIL` | Optional. Federal jobs from USAJobs (see "Government jobs") |
 | `ADZUNA_APP_ID` and `ADZUNA_APP_KEY` | Optional. The Adzuna feed (see "Adding more boards") |
 | `JOOBLE_API_KEY` | Optional. The Jooble feed |
 | `BLS_API_KEY` | Optional. A free key from bls.gov/developers raises the estimated-pay lookups (below) from 25 requests a day to 500 |
+
+### Using your Claude plan instead of an API key
+
+If you have a Claude plan (Pro, Max, Ultra), scoring and the other Claude features can run on it, so nothing is billed per token. Set this in `config.yaml`:
+
+```yaml
+claude_backend: plan      # api (the default) = ANTHROPIC_API_KEY, billed per token
+```
+
+Each call is then one run of the [Claude Code](https://code.claude.com/docs/en/setup) command-line program (`claude -p`), which must be installed and signed in with the account that has the plan (`claude auth login`). `python main.py claude-check` says which way calls go, how Claude Code is signed in, and makes one tiny request to prove it works (`--no-call` skips the request).
+
+- **What it costs.** No money. The calls count against the plan's usage limits, the same five-hour and weekly limits your chats and Claude Code share, so a very large `rescore` can use them up. When a limit is reached the run stops and says so; run it again after the reset and it carries on where it stopped. The dollar figures the commands print are then what the API would have charged.
+- **What the model reads is the same** as through the API: the same system prompt and the same message. The run has every tool switched off and loads nothing from this computer (no CLAUDE.md, memory, skills or MCP servers). `ANTHROPIC_API_KEY` is hidden from Claude Code so it cannot bill the key by mistake.
+- **What still needs the key.** **Interview prep** streams its answer while searching the web, which this route cannot do, so it keeps using `ANTHROPIC_API_KEY` (and says so if there is none). `rescore --batch` is the Batch API, which only exists for keys; it is refused with `plan`. The prompt cache that makes a `rescore` cheaper through the API is not used either.
+- **Speed.** Each call starts a program, so it is a little slower than the API. At most 4 run at once whatever `scoring.workers` says; change that, the program's location, or the time one answer may take with `claude_cli: {command: claude, parallel: 4, timeout_seconds: 600}`.
+- **For a copy only you use.** Anthropic asks that a product serving other people sign in with an API key, so the deployed site (`deploy/`) stays on `api`.
+- `CLAUDE_BACKEND=api` (or `plan`) in the environment overrides the setting for one command. The tests set it to `api`, so they never start Claude Code.
+
+The code is `claudecli.py`: a stand-in for the Anthropic client that `tailor.make_client()` returns when the setting is `plan`.
 
 ## Commands
 
@@ -88,6 +107,7 @@ You can call the virtual environment's Python directly without activating it, fo
 | `python claim_local.py you@gmail.com` | Attach the data you made before accounts existed to your account (see Accounts) |
 | `python main.py reformat` | Restore the formatting of postings stored as plain text (the viewer also does this in the background) |
 | `python inspect_db.py` | Peek at what is stored (`--where "california"` searches locations, `--odd` lists senior/staff/lead titles that slipped through) |
+| `python main.py claude-check [--no-call]` | Say whether Claude calls use your API key or your Claude plan; with the plan, check the sign-in and make one tiny request (see "Using your Claude plan") |
 | `python -m unittest` | Run the offline tests (no network, no API key) |
 
 Statuses: `new, saved, applied, skipped, interview, offer, accepted, rejected, withdrawn`. Jobs marked anything other than `new` or `saved` are excluded from future reports. Every status from `applied` onward (`applied, interview, offer, accepted, rejected, withdrawn`) counts the job as an application in the tracker.
@@ -162,7 +182,7 @@ Under `retailers:` in `config.yaml`; set `enabled: false` on one to turn it off.
 - **Save for later** is the bookmark icon in the top-right corner of the posting. Click it to save the job (the bookmark fills in); click it again to unsave. Saved jobs have their own **Saved** tab at the top of the sidebar (with a count; also the first entry in the report menu). The list holds every saved job from any report, best score first, and opens each one with the same detail pane and buttons. Saving a job takes it out of the daily list on the left, since it now lives in the Saved tab (the Matches list is just what you have not acted on yet); unsaving puts it back. Applying to or discarding a saved job also takes it off the Saved list.
 - **Mark as applied** adds the job to the application tracker with today's date (see below). The job then leaves the list on the left and you move on to the next one (saved jobs leave it too, since they have the Saved tab); you find it again in the **Tracker**, whose **Details** button opens the job's page, or in the **Interview Prep** list, which keeps applied jobs. Move an application to Interview, Offer, and so on with the Status dropdown in the tracker. Applied and discarded jobs drop out of future reports.
 - **Discard** moves a job to the trash (status `skipped`, the same as `main.py mark <id> skipped`) and moves you on to the next job in the list. The **trash icon** in the top-left corner of the main area, with a count, opens the Trash: every discarded job, readable like any other, with **Restore from trash** to put it back in your lists and future reports. The icon again returns you to the newest report. Nothing is ever deleted permanently.
-- **Tailor resume** writes a version of your resume tuned to that posting, and **Cover letter** writes a letter for it. They are separate buttons, so you run only the one you need, and each takes about half the time of doing both. Each saves a one-page PDF in `Optimized Resumes/` (or, for a copy only you use, the folders named by `resume_folder` and `cover_letter_folder` in `config.yaml`, for example `C:/Users/you/Downloads/resumes` and `C:/Users/you/Downloads/cover_letters`; the Download buttons read from there too) named `Your_Name_Role_Company_resume.pdf` or `Your_Name_Role_Company_cover_letter.pdf` (running one again for the same job overwrites it). Each is also saved as an editable Word file with the same name ending in `.docx`, in case you want to change anything before sending. Both use `tailor_model` from `config.yaml` (default Fable 5.1), take under a minute, and cost roughly 10 cents each. The **Tailor resume** request box opens already filled in with that job's *resume angle*, the sentence its score gave about what to emphasize for the posting (a job that has not been scored yet opens an empty box). Change it, replace it, or clear it to use the defaults; whatever is in the box when you press Tailor is what is sent. The **Cover letter** box opens empty. By default the letter is pointed at Cornell University HR's guide, [How to write an effective cover letter](https://jobs.hr.cornell.edu/us/en/blogarticle/how-to-write-an-effective-cover-letter). `LETTER_GUIDE` in `tailor.py` holds only that link: the page is not fetched when a letter is written, so the model follows it from what it knows of the article. (Earlier versions wrote the guide's points into the prompt, with a word limit; that detail is no longer there.) Anything you type in the request box for the letter overrides it, but never the rules about facts.
+- **Tailor resume** writes a version of your resume tuned to that posting, and **Cover letter** writes a letter for it. They are separate buttons, so you run only the one you need, and each takes about half the time of doing both. Each saves a one-page PDF in `Optimized Resumes/` (or, for a copy only you use, the folders named by `resume_folder` and `cover_letter_folder` in `config.yaml`, for example `C:/Users/you/Downloads/resumes` and `C:/Users/you/Downloads/cover_letters`; the Download buttons read from there too) named `Your_Name_Role_Company_resume.pdf` or `Your_Name_Role_Company_cover_letter.pdf` (running one again for the same job overwrites it). Each is also saved as an editable Word file with the same name ending in `.docx`, in case you want to change anything before sending. Both use `tailor_model` from `config.yaml` (default Fable 5.1), take under a minute, and cost roughly 10 cents each. The **Tailor resume** request box opens already filled in with that job's *resume angle*, the sentence its score gave about what to emphasize for the posting (a job that has not been scored yet opens an empty box). Change it, replace it, or clear it to use the defaults; whatever is in the box when you press Tailor is what is sent. The **Cover letter** box opens empty. By default the letter is pointed at Cornell University HR's guide, [How to write an effective cover letter](https://jobs.hr.cornell.edu/us/en/blogarticle/how-to-write-an-effective-cover-letter). `LETTER_GUIDE` in `tailor.py` holds only that link: the page is not fetched when a letter is written, so the model follows it from what it knows of the article. (Earlier versions wrote the guide's points into the prompt, with a word limit; that detail is no longer there.) Anything you type in the request box for the letter overrides it, but never the rules about facts. Every letter is also modeled on your own approved letter, kept in `cover_letter_reference.txt` (replace its text to change the voice or structure), and is laid out the same way: serif type, a teal band across the top, a bold greeting, and a faint rule at the foot of the page. Letters use `cover_letter_effort` (default high) and resumes use `resume_effort` (default medium) from `config.yaml`.
   - A window opens first with one optional box for what you want (for example "lead with my Kubernetes work" or "keep it under 250 words"). It takes up to 2,000 characters of plain text, with a live counter. Control, invisible, and text-direction characters are removed.
   - The button shows a spinner while it works, and the two can run at the same time. If you open another job and come back, it still shows that the run is going, then the download buttons (PDF and Word) when it finishes.
   - Only facts from `profile.json` and your resume are used, so keep `profile.json` complete: a skill it never mentions will not appear in the PDFs. Skills in `do_not_assume` are never claimed. Neither document lists what you lack, and the letter does not gush about one part of the job; ask for either in your request box if you want it.
@@ -250,6 +270,7 @@ How it works:
 | `discovery.py` | Board discovery from company names, Workday address parsing, and merging `discovered_sources.yaml` |
 | `filters.py` | Title, location, pay, and age filters, plus the keyword pre-score |
 | `scorer.py` | Claude fit scoring |
+| `claudecli.py` | Claude through your Claude plan: a stand-in for the Anthropic client that runs each call with Claude Code (`claude_backend: plan`) |
 | `profile_gen.py` | Builds `profile.json` from the resume |
 | `db.py` | PostgreSQL storage (each model's scores are kept apart in `job_scores`): postings shared by all users, and each user's scores, statuses, tracker, interview rounds and prep, kept apart by row-level security in the database. Also cross-source de-duplication |
 | `migrate_sqlite.py` | One-time copy of an old `jobs.db` (SQLite) into PostgreSQL for one user |
@@ -264,6 +285,7 @@ How it works:
 | `userdata.py`, `claim_local.py` | Each user's own folder under `data/users/<id>/` (profile, resume, reports, made files), and attaching your earlier data to your account |
 | `errors.py` | Errors written for the person using the program, and the translation of every other error into one |
 | `tailor.py` | The viewer's **Tailor resume** and **Cover letter** buttons: one Claude call each, then a PDF and a Word file in `Optimized Resumes/` |
+| `cover_letter_reference.txt` | Your approved cover letter, used as the model for every letter `tailor.py` writes |
 | `liveness.py` | Asks each posting's source (its API, or its own page) whether it is still listed, and remembers which have been taken down |
 | `manualjob.py` | **Add a job**: a posting pasted in by hand, kept as one of the person's own jobs |
 | `payest.py` | Estimated pay for postings that state none, from U.S. Bureau of Labor Statistics wage data |

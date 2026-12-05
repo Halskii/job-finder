@@ -105,7 +105,8 @@ def stream_tips(conn, job_id: str, refresh: bool = False, client=None, home=None
         yield {"type": "done", "result": saved}
         return
     profile = tailor.load_profile(home or userdata.home(conn.user_id))
-    client = client or tailor.make_client()
+    # this call streams and searches the web, which the Claude plan sign-in cannot do: with `claude_backend: plan` it still uses the API key
+    client = client or (tailor.make_client() if tailor.backend() == "api" else tailor.make_client(api_only=True))
     model = tailor.config_value("tips_model", MODEL)
     search = bool(tailor.config_value("tips_web_search", True))
     if model.startswith("claude-haiku-5"):

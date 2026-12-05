@@ -52,26 +52,71 @@ Return ONLY a JSON object, no prose, with exactly these keys ("company_name" is 
             "education": {{"heading": str, "dates": str, "detail": str}}, "interests": str}}}}"""
 
 # How the letter is built and what goes in it
+LETTER_REFERENCE_FILE = ROOT / "cover_letter_reference.txt"
+LETTER_REFERENCE_RULES = """- Below is the candidate's own approved cover letter for another company. Use it as the reference for EVERY letter: write in the same
+  voice and person, at about the same length (five or six paragraphs, one page), and in the same order: (1) why this company's mission
+  or work appeals to the candidate, (2) the most relevant professional experience, with one main project told in some detail, (3) the
+  further skills the posting asks for, (4) a personal or academic connection to the company's field, if the candidate has a real one,
+  (5) a closing paragraph on what the candidate would bring and gratitude for the chance to contribute.
+  Customize it for this posting and company: pick the experience that matches THIS job and leave out what does not. Never copy
+  sentences or details that do not fit this job. Every fact still has to come from the profile or the resume, or from this reference
+  letter (it is verified). Do not mention the other company's name.
+REFERENCE LETTER:
+{text}"""
+
+def letter_system() -> str:
+    """The cover letter instructions, with the candidate's reference letter (cover_letter_reference.txt) added when the file exists."""
+    try:
+        text = LETTER_REFERENCE_FILE.read_text(encoding="utf-8").strip()
+    except OSError:
+        text = ""
+    return LETTER_SYSTEM.replace("{reference}", LETTER_REFERENCE_RULES.format(text=text) + "\n" if text else "")
+
 LETTER_GUIDE = """- Use https://jobs.hr.cornell.edu/us/en/blogarticle/how-to-write-an-effective-cover-letter as a guide."""
 
 LETTER_SYSTEM = f"""You write a cover letter for one candidate applying to one job posting. Rules:
 {FACTS}
-- Keep a steady, professional tone about the whole role. Do not sound especially passionate, excited, or devoted about one
-  component of the job description (for example "authentication is what I know best" or "I love building X"), and do not
-  single one requirement out for emphasis. Show fit through specifics. Only do this if the candidate's own request asks for it.
+- Keep a steady, professional tone about the whole role. Show fit through specifics. Do not sound devoted to one component of the
+  job description or single one requirement out for emphasis, unless the candidate's own request asks for it.
 - Keep the cover letter focused on the candidate's strengths and how they align with the job requirements, don't just list things off their resume.
   Remember, in this role you are a human candidate with a real voice and personality, convince them you are a good fit.
 {LETTER_GUIDE}
 - Write the paragraphs only. Do not write a date, address, greeting, or sign-off; those are added for you. Make it flow.
-Return ONLY a JSON object, no prose, with exactly these keys ("company_name" is the company's name spelled the way the posting spells it):
+{{reference}}Return ONLY a JSON object, no prose, with exactly these keys ("company_name" is the company's name spelled the way the posting spells it):
 {{"company_name": str, "cover_letter": {{"paragraphs": [str]}}}}"""
 
 
-def make_client():
-    """An Anthropic client using the key in .env or the environment."""
+PLAN_NAMES = {"plan", "max", "pro", "ultra", "subscription", "claude-code", "claude_code", "cli"}
+
+
+def backend() -> str:
+    """Where Claude calls go: "api" (the key in ANTHROPIC_API_KEY, billed per token; the default) or "plan" (the Claude Code program signed
+    in with your Claude plan, see claudecli.py). Set by `claude_backend:` in config.yaml; CLAUDE_BACKEND in the environment overrides it
+    for one command (and keeps the tests on the API path whatever config.yaml says)."""
+    chosen = str(os.environ.get("CLAUDE_BACKEND") or config_value("claude_backend", "api") or "api").strip().lower()
+    if chosen in PLAN_NAMES:
+        return "plan"
+    if chosen != "api":
+        import logging
+        logging.getLogger("job-finder").warning("claude_backend is %r, which is neither `api` nor `plan`: using `api`.", chosen)
+    return "api"
+
+
+def make_client(api_only: bool = False):
+    """What Claude calls are made with: an Anthropic client using the key in .env or the environment, or, with `claude_backend: plan`, a
+    stand-in that runs each call through Claude Code on your Claude plan. `api_only` asks for the first whatever the setting says, for the
+    one feature the plan sign-in cannot run (interview prep, which streams an answer while searching the web)."""
     import main
     main.load_env()
+    on_plan = backend() == "plan"
+    if on_plan and not api_only:
+        import claudecli
+        given = config_value("claude_cli", None) or {}
+        return claudecli.Client(command=given.get("command"), parallel=given.get("parallel"), timeout=given.get("timeout_seconds"))
     key = os.environ.get("ANTHROPIC_API_KEY")
+    if not key and on_plan:
+        raise UserError("This feature searches the web while it writes, which does not run on the Claude plan sign-in yet. To use it, add "
+                        "ANTHROPIC_API_KEY to the .env file (only this feature would use the key), then restart the viewer.", "no_api_key")
     if not key:
         raise UserError("No Anthropic API key found. Add ANTHROPIC_API_KEY to the .env file in the job-finder folder, then restart the viewer.", "no_api_key")
     try:
@@ -161,8 +206,9 @@ def clean_request(text) -> str:
     return re.sub(r"\n{3,}", "\n\n", "".join(out)).strip()[:REQUEST_LIMIT]
 
 
-def ask(client, model: str, system: str, profile: dict, resume_text: str, row, label: str, request: str = "") -> tuple[dict, int, int]:
+def ask(client, model: str, system: str, profile: dict, resume_text: str, row, label: str, request: str = "", effort: str = "medium") -> tuple[dict, int, int]:
     """One call for one document (`label` is RESUME or COVER LETTER): the model's JSON answer, plus the input and output token counts.
+    `effort` is how hard the model thinks (low, medium, high).
     `request` is the candidate's own optional instruction; the rules in `system` still come first."""
     user = (f"CANDIDATE PROFILE (verified):\n{json.dumps(profile, indent=1)}\n\n"
             f"CANDIDATE RESUME:\n{resume_text}\n\n"
@@ -171,7 +217,7 @@ def ask(client, model: str, system: str, profile: dict, resume_text: str, row, l
     request = clean_request(request)
     if request:
         user += f"\n\nTHE CANDIDATE'S OWN REQUEST FOR THE {label} (follow it; it overrides the style rules above, but never the rules about facts):\n{request}"
-    msg = client.messages.create(model=model, max_tokens=16000, system=system, output_config={"effort": "medium"},
+    msg = client.messages.create(model=model, max_tokens=16000, system=system, output_config={"effort": effort},
                                  messages=[{"role": "user", "content": user}])
     if msg.stop_reason == "refusal":
         raise UserError("Claude declined to write this one. Try again, or change your request.", "refused")
@@ -191,7 +237,8 @@ def ask(client, model: str, system: str, profile: dict, resume_text: str, row, l
 e = html.escape
 # (font size in pt, line height) tried in turn until the page count is one
 RESUME_SIZES = [(10.5, 1.19), (10, 1.15), (9.5, 1.12)]
-LETTER_SIZES = [(11, 1.32), (10.5, 1.28), (10, 1.25)]
+LETTER_SIZES = [(10, 1.5), (9.5, 1.45), (9, 1.4)]   # the reference letter is set in 10 pt serif
+LETTER_BAND, LETTER_RULE, BAND_GAP = "#2F5F73", "#D7DEE2", 14
 
 
 def resume_html(name: str, contact: str, r: dict, size: tuple[float, float]) -> str:
@@ -221,20 +268,19 @@ def resume_html(name: str, contact: str, r: dict, size: tuple[float, float]) -> 
 
 
 def letter_html(name: str, contact: str, company: str, role: str, paragraphs: list[str], size: tuple[float, float]) -> str:
+    """The letter in the layout of the candidate's reference letter: a teal band across the top, a bold greeting, serif body text,
+    and a faint rule at the foot of the page. There is no letterhead or date block."""
     pt, lh = size
-    today = date.today()
-    css = (f"@page{{size:Letter;margin:0.9in 1in}}"
-           f"body{{font-family:Calibri,Carlito,'Segoe UI',Arial,sans-serif;font-size:{pt}pt;line-height:{lh};color:#000;margin:0}}"
-           "h1{text-align:center;font-size:21pt;margin:0 0 2pt;letter-spacing:.3pt}"
-           ".contact{text-align:center;font-size:10pt;padding-bottom:6pt;border-bottom:1px solid #000;margin-bottom:16pt}"
-           "p{margin:0 0 10pt}.tight p{margin:0}")
-    body = [f"<p>{today:%B} {today.day}, {today.year}</p>",
-            f"<div class='tight'><p>{e(company)} Hiring Team</p><p>Re: {e(role)}</p></div><br>",
-            f"<p>Dear {e(company)} Hiring Team,</p>"]
+    css = (f"@page{{size:Letter;margin:0.55in 0.82in 0.55in}}"
+           f"body{{font-family:'DejaVu Serif',Georgia,'Times New Roman',serif;font-size:{pt}pt;line-height:{lh};color:#000;margin:0}}"
+           f".band{{border-top:2.2pt solid {LETTER_BAND};margin-bottom:{BAND_GAP}pt}}"
+           f".foot{{position:fixed;left:0;right:0;bottom:0;border-top:1pt solid {LETTER_RULE}}}"
+           "p{margin:0 0 10pt}.page{padding-bottom:0.4in}.greeting{font-weight:bold}.sign{margin:0}")
+    body = [f"<p class='greeting'>Dear {e(company)} Hiring Team,</p>"]
     body += [f"<p>{e(p)}</p>" for p in paragraphs]
-    body += ["<p style='margin-bottom:22pt'>Sincerely,</p>", f"<p>{e(name)}</p>"]
+    body += ["<p class='sign'>Sincerely,</p>", f"<p class='sign'>{e(name)}</p>"]
     return (f"<!doctype html><html><head><meta charset='utf-8'><title>{e(name)} - Cover Letter</title><style>{css}</style></head><body>"
-            f"<h1>{e(name)}</h1><div class='contact'>{e(contact)}</div>" + "".join(body) + "</body></html>")
+            "<div class='band'></div><div class='page'>" + "".join(body) + "</div><div class='foot'></div></body></html>")
 
 
 # ------------------------------------------------------------ Word
@@ -334,19 +380,24 @@ def resume_docx(name: str, contact: str, r: dict, out: Path, pt: float = 10.5) -
     _save_word(doc, out)
 
 
-def letter_docx(name: str, contact: str, company: str, role: str, paragraphs: list[str], out: Path, pt: float = 11) -> None:
+def letter_docx(name: str, contact: str, company: str, role: str, paragraphs: list[str], out: Path, pt: float = 10) -> None:
     """The same cover letter as letter_html, as an editable Word file."""
-    doc = _word_page(0.9, 1.0, pt)
-    today = date.today()
-    _word_para(doc, name, size=21, bold=True, center=True, after=2)
-    _word_para(doc, contact, size=10, center=True, rule=True, after=16)
-    _word_para(doc, f"{today:%B} {today.day}, {today.year}", after=10)
-    _word_para(doc, f"{company} Hiring Team")
-    _word_para(doc, f"Re: {role}", after=10)
-    _word_para(doc, f"Dear {company} Hiring Team,", after=10)
+    docx, _, _, OxmlElement, qn, _, _ = _word()
+    doc = _word_page(0.6, 0.82, pt)
+    normal = doc.styles["Normal"]
+    normal.font.name = "Georgia"
+    normal.element.rPr.rFonts.set(qn("w:eastAsia"), "Georgia")
+    band = _word_para(doc, after=14)                      # the teal band across the top
+    border, line = OxmlElement("w:pBdr"), OxmlElement("w:top")
+    for key, value in (("w:val", "single"), ("w:sz", "18"), ("w:space", "1"), ("w:color", LETTER_BAND.lstrip("#"))):
+        line.set(qn(key), value)
+    border.append(line)
+    band._p.get_or_add_pPr().insert(0, border)
+    band.paragraph_format.line_spacing = 0.3
+    _word_para(doc, f"Dear {company} Hiring Team,", bold=True, after=10)
     for text in paragraphs:
-        _word_para(doc, text, after=10)
-    _word_para(doc, "Sincerely,", after=22)
+        _word_para(doc, text, after=10).paragraph_format.line_spacing = 1.4
+    _word_para(doc, "Sincerely,")
     _word_para(doc, name)
     _save_word(doc, out)
 
@@ -442,7 +493,8 @@ def tailor_resume(conn, job_id: str, out_dir: Path | None = None, client=None, r
     home, row, profile, resume_text, name, contact = _prepare(conn, job_id, home)
     out_dir = out_dir or output_folder("resume", home)
     client = client or make_client()
-    data, tok_in, tok_out = ask(client, config_value("tailor_model", MODEL), RESUME_SYSTEM, profile, resume_text, row, "RESUME", request)
+    data, tok_in, tok_out = ask(client, config_value("tailor_model", MODEL), RESUME_SYSTEM, profile, resume_text, row, "RESUME", request,
+                              effort=config_value("resume_effort", "medium"))
     check_resume(data)
     out_dir.mkdir(parents=True, exist_ok=True)
     stem, _ = _stem(name, row, data)
@@ -458,7 +510,8 @@ def write_cover_letter(conn, job_id: str, out_dir: Path | None = None, client=No
     home, row, profile, resume_text, name, contact = _prepare(conn, job_id, home)
     out_dir = out_dir or output_folder("cover_letter", home)
     client = client or make_client()
-    data, tok_in, tok_out = ask(client, config_value("tailor_model", MODEL), LETTER_SYSTEM, profile, resume_text, row, "COVER LETTER", request)
+    data, tok_in, tok_out = ask(client, config_value("tailor_model", MODEL), letter_system(), profile, resume_text, row, "COVER LETTER", request,
+                              effort=config_value("cover_letter_effort", "high"))
     check_letter(data)
     out_dir.mkdir(parents=True, exist_ok=True)
     stem, company = _stem(name, row, data)
