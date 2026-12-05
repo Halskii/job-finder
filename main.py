@@ -854,6 +854,43 @@ def cmd_mark(args, cfg, profile, conn) -> None:
     log(f"Updated {n} job(s).")
 
 
+def off_list_jobs(rows, cfg: dict, include_saved: bool = False) -> list:
+    """Jobs whose title no longer fits the titles in the config: not one of `titles`, `gov_titles` or `retail_titles`, or it has one of the
+    `exclude_title_words`. Only jobs still marked new (and saved ones with include_saved) are considered; anything applied to, a job
+    pasted in by hand and anything already in the Trash is never touched."""
+    patterns = (filters.base_titles(cfg.get("titles", [])) + filters.base_titles(cfg.get("gov_titles", []))
+                + filters.base_titles(cfg.get("retail_titles", [])))
+    exclude = [w.lower() for w in cfg.get("exclude_title_words", [])]
+    wanted = ("new", "saved") if include_saved else ("new",)
+    return [r for r in rows if r["status"] in wanted and r["source"] != "manual" and not filters.title_ok(r["title"] or "", patterns, exclude)]
+
+
+def cmd_retitle(args, cfg, profile, conn) -> None:
+    """After you change `titles` (or `exclude_title_words`): move the jobs that no longer fit to Saved and park them, so they stay out of the apply
+    agent's queue. Nothing is deleted. `python main.py apply --job <id>` still applies to a parked job when you ask for it by name."""
+    import apply_agent
+    state = apply_agent.load_state()
+    rows = [r for r in off_list_jobs(conn.execute("SELECT * FROM jobs ORDER BY score DESC NULLS LAST").fetchall(), cfg, args.include_saved)
+            if (state.get(r["id"]) or {}).get("outcome") not in apply_agent.LOCKED]
+    if not rows:
+        log("Every job in your lists still fits your titles (or is already parked). Nothing to move.")
+        return
+    log(f"{len(rows)} job(s) no longer fit your titles:")
+    for r in rows[:25]:
+        log(f"  {r['score'] if r['score'] is not None else '-':>3} | {r['title']} at {r['company']}")
+    if len(rows) > 25:
+        log(f"  ... and {len(rows) - 25} more")
+    if not args.move:
+        log("\nNothing was changed. Run again with --move to put them in Saved and keep them out of the apply agent's queue.")
+        return
+    note = f"Parked {date.today().isoformat()}: the title no longer matches your titles. The apply agent skips it."
+    for r in rows:
+        db.set_status_exact(conn, r["id"], "saved", note if r["status"] == "new" else "")   # a job you saved yourself keeps its own note
+        state[r["id"]] = {"outcome": "parked", "at": apply_agent.now(), "note": note, "company": r["company"], "title": r["title"], "url": r["url"]}
+    apply_agent.save_state(state)
+    log(f"Moved {len(rows)} job(s) to Saved. The apply agent will leave them out.")
+
+
 def cmd_apply(args, cfg, profile, conn) -> None:
     import apply_agent
     sys.exit(apply_agent.run(conn, cfg, args))
@@ -921,8 +958,12 @@ def main() -> None:
     ap_.add_argument("--job", help="apply to one job only: part of its ID from the report")
     ap_.add_argument("--no-tailor", action="store_true", help="use your base resume.pdf; do not make a tailored resume and cover letter first")
     ap_.add_argument("--dry-run", action="store_true", help="only list the jobs it would work on, in order")
-    ap_.add_argument("--no-panel", action="store_true", help="no control-panel page; use the keyboard (s, d, f, q) instead")
+    ap_.add_argument("--no-panel", action="store_true", help="no control-panel page; use the keyboard (g, s, d, f, l, a, q) instead")
+    ap_.add_argument("--autopilot", action="store_true", help="start in autopilot: do not wait for the Apply button before each job")
     ap_.add_argument("--no-open", action="store_true", help="start the control panel but do not open it in your browser")
+    rt = sub.add_parser("retitle", help="after you change `titles`: list (and with --move, put in Saved) the jobs whose titles no longer fit, so the apply agent skips them")
+    rt.add_argument("--move", action="store_true", help="actually move them to Saved and keep them out of the apply queue (without it, only list them)")
+    rt.add_argument("--include-saved", action="store_true", help="also park jobs you already saved for later (by default only new ones are moved)")
     sub.add_parser("apply-check", help="test the apply agent's pieces (Claude sign-in, applicant.yaml, resume, Chrome connection) without applying to anything")
     sub.add_parser("apply-stop", help="tell a running `apply` to stop (from another window)")
     args = ap.parse_args()
@@ -945,7 +986,7 @@ def main() -> None:
     # Every command takes the same four arguments, even those that ignore some of them.
     {"run": cmd_run, "list": cmd_list, "mark": cmd_mark, "profile": cmd_profile,
      "discover": cmd_discover, "workday-add": cmd_workday_add, "crawl": cmd_crawl, "reformat": cmd_reformat,
-     "fetch": cmd_fetch, "invite": cmd_invite, "usage": cmd_usage, "rescore": cmd_rescore, "apply": cmd_apply}[args.cmd](args, cfg, profile, conn)
+     "fetch": cmd_fetch, "invite": cmd_invite, "usage": cmd_usage, "rescore": cmd_rescore, "apply": cmd_apply, "retitle": cmd_retitle}[args.cmd](args, cfg, profile, conn)
 
 
 if __name__ == "__main__":

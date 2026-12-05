@@ -1,4 +1,6 @@
 import json
+import types
+import yaml
 import tempfile
 import unittest
 from pathlib import Path
@@ -59,7 +61,7 @@ OPEN = {"status": "open", "reason": "posting is live"}
 JOB = {"id": "gh:acme:1", "company": "Acme", "title": "Engineer", "location": "Austin, TX", "url": "https://x.test/1", "score": 80, "status": "new"}
 READY = {"status": "ready_for_review", "reason": "last page", "filled_summary": "Filled it.", "needs_you": ["SSN"],
          "drafted_answers": [{"question": "Why us?", "answer": "Because."}]}
-SETTINGS = dict(A.DEFAULTS, tailor=False, poll_seconds=0, review_timeout_minutes=1, max_applications=5)
+SETTINGS = dict(A.DEFAULTS, autopilot=True, tailor=False, poll_seconds=0, review_timeout_minutes=1, max_applications=5)
 
 
 class ApplierTests(unittest.TestCase):
@@ -103,6 +105,120 @@ class ApplierTests(unittest.TestCase):
         self.go(ap)
         self.assertEqual(self.tracker.applied, [])
         self.assertEqual(len(self.tracker.flagged), 1)
+
+    def allow_email(self, ap, email="jphall33904@gmail.com", on=True):
+        ap.applicant = {"contact": {"email": email}, "permissions": {"read_email_codes": on}}
+
+    def test_an_emailed_code_after_submitting_is_read_from_gmail_when_allowed_then_the_confirmation_counts(self):
+        need = {"state": "submitted_needs_verification", "evidence": "enter the code we emailed", "kind": "email"}
+        ap = self.make(FakeSession([OPEN, READY, need, {"state": "done", "reason": "entered"}, {"state": "submitted", "evidence": "Thank you for applying"}]))
+        self.allow_email(ap)
+        self.go(ap)
+        self.assertEqual(len(self.tracker.applied), 1)
+        self.assertEqual(self.tracker.flagged, [])
+        self.assertIn("Gmail", self.session.sent[3])
+        self.assertIn("EMAIL CODES", A.SYSTEM)
+
+    def test_the_emailed_code_is_not_touched_without_permission_or_for_a_non_gmail_address_or_by_text(self):
+        need = {"state": "submitted_needs_verification", "evidence": "enter the code", "kind": "email"}
+        for email, on, kind in (("jphall33904@gmail.com", False, "email"), ("me@example.com", True, "email"), ("jphall33904@gmail.com", True, "other")):
+            ap = self.make(FakeSession([OPEN, READY, dict(need, kind=kind)]))
+            self.allow_email(ap, email, on)
+            self.go(ap)
+            self.assertEqual(self.tracker.applied, [], (email, on, kind))
+            self.assertEqual(len(self.tracker.flagged), 1)
+            self.assertEqual(len(self.session.sent), 3)           # open, application, one check: Gmail was never opened
+
+    def test_a_failed_email_code_is_flagged_and_never_applied(self):
+        need = {"state": "submitted_needs_verification", "evidence": "enter the code", "kind": "email"}
+        ap = self.make(FakeSession([OPEN, READY, need, {"state": "failed", "reason": "Gmail asked for a password"}]))
+        self.allow_email(ap)
+        self.go(ap)
+        self.assertEqual(self.tracker.applied, [])
+        self.assertEqual(len(self.tracker.flagged), 1)
+        self.assertIn("Gmail asked for a password", self.tracker.flagged[0][1])
+
+    def test_the_answers_the_person_filled_in_are_read_back_saved_and_used_for_the_next_job(self):
+        need = dict(READY, needs_you=["Conflict of Interest (options: Yes / No)", "Date of birth"])
+        got = {"answers": [{"question": "Conflict of Interest", "answer": "No"}, {"question": "Date of birth", "answer": "1/1/1990"}]}
+        ap = self.make(FakeSession([OPEN, need, got, {"state": "submitted", "evidence": "ok"}]), keys=[None, None, "l"])
+        ap.applicant_file = Path(self.tmp.name, "applicant.yaml")
+        ap.applicant_file.write_text('contact:\n  email: "a@b.c"\ncustom_answers: {}\n')
+        self.go(ap)
+        self.assertIn("READ ONLY", self.session.sent[2])
+        self.assertIn("Conflict of Interest", self.session.sent[2])
+        self.assertEqual(yaml.safe_load(ap.applicant_file.read_text())["custom_answers"], {"Conflict of Interest": "No"})   # the date of birth is never saved
+        self.assertEqual(ap.applicant["custom_answers"], {"Conflict of Interest": "No"})
+        self.assertTrue(any("Saved for next time" in line for line in self.said))
+        self.assertTrue(any("Save the answers I filled in" in line for line in self.said))
+        self.assertEqual(len(self.tracker.applied), 1)
+
+    def test_pressing_save_with_nothing_left_for_you_saves_nothing(self):
+        ap = self.make(FakeSession([OPEN, dict(READY, needs_you=[]), {"state": "submitted", "evidence": "ok"}]), keys=[None, None, "l"])
+        ap.applicant_file = Path(self.tmp.name, "applicant.yaml")
+        ap.applicant_file.write_text('contact: {}\n')
+        self.go(ap)
+        self.assertEqual(ap.applicant_file.read_text(), 'contact: {}\n')
+        self.assertEqual(len(self.session.sent), 3)
+
+    def manual(self, ap):
+        ap.settings["autopilot"] = False
+        return ap
+
+    def test_with_autopilot_off_the_job_waits_for_apply_before_anything_starts(self):
+        ap = self.manual(self.make(FakeSession([OPEN, READY, {"state": "submitted", "evidence": "ok"}]), keys=[None, None, "g"]))
+        self.go(ap)
+        self.assertEqual(len(self.tracker.applied), 1)
+        self.assertTrue(any("Waiting for you" in line for line in self.said))
+        ap = self.manual(self.make(FakeSession([OPEN, READY, {"state": "submitted", "evidence": "ok"}]), keys=["g"]))
+        phases = []
+        ap.phase = lambda phase, **f: phases.append(phase)
+        self.go(ap)
+        self.assertEqual(phases[:2], ["preparing", "waiting"])
+        self.assertEqual(self.session.sent[0].count("STEP 1 OF 2"), 1)
+
+    def test_no_database_transaction_is_left_open_while_the_agent_waits_on_you_or_chrome(self):
+        class Conn:
+            commits = 0
+
+            def commit(self):
+                Conn.commits += 1
+        ap = self.manual(self.make(FakeSession([OPEN, READY, {"state": "submitted", "evidence": "ok"}]), keys=["g"]))
+        ap.conn = Conn()
+        waits = []
+        real = ap.wait_for_go
+        ap.wait_for_go = lambda job: (waits.append(Conn.commits), real(job))[1]
+        self.go(ap)
+        self.assertGreaterEqual(waits[0], 1)                # committed before it started waiting for the Apply press
+        self.assertGreaterEqual(Conn.commits, 2)            # and again before the long wait for you to review
+
+    def test_skip_while_waiting_drops_the_job_without_opening_chrome(self):
+        ap = self.manual(self.make(FakeSession([OPEN, READY]), keys=["s"]))
+        self.go(ap)
+        self.assertEqual(self.session.sent, [])
+        self.assertEqual(ap.state[JOB["id"]]["outcome"], "passed")
+
+    def test_turning_autopilot_on_while_waiting_lets_the_queue_run_by_itself(self):
+        two = [JOB, dict(JOB, id="gh:acme:2", title="Next")]
+        sessions = [FakeSession([OPEN, READY, {"state": "submitted", "evidence": "ok"}]), FakeSession([OPEN, READY, {"state": "submitted", "evidence": "ok"}])]
+        ap = self.manual(self.make(sessions[0], keys=["a"]))
+        ap.session_factory = lambda: sessions.pop(0)
+        self.go(ap, two)
+        self.assertEqual(len(self.tracker.applied), 2)          # one press of autopilot, no Apply press at all
+        self.assertTrue(ap.autopilot_on())
+
+    def test_stop_while_waiting_ends_the_run_and_leaves_the_job_alone(self):
+        ap = self.manual(self.make(FakeSession([OPEN, READY]), keys=["q"]))
+        self.go(ap)
+        self.assertEqual((self.session.sent, self.tracker.applied, self.tracker.flagged), ([], [], []))
+        self.assertNotIn(JOB["id"], ap.state)
+
+    def test_stop_after_this_job_finishes_the_job_in_progress_first(self):
+        two = [JOB, dict(JOB, id="gh:acme:2", title="Next")]
+        ap = self.make(FakeSession([OPEN, READY, {"state": "submitted", "evidence": "ok"}]), keys=[None, "q"])
+        self.go(ap, two)
+        self.assertEqual(len(self.tracker.applied), 1)          # the first job was carried through to its confirmation, and the second never started
+        self.assertNotIn("gh:acme:2", ap.state)
 
     def test_a_dead_posting_found_on_the_page_is_removed_and_the_run_moves_on(self):
         ap = self.make(FakeSession([]))
@@ -341,11 +457,118 @@ class ResumeTests(unittest.TestCase):
             self.assertTrue(files["resume"].exists())
 
 
+class LearnTests(unittest.TestCase):
+    def file(self, text, crlf=False):
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        path = Path(d.name, "applicant.yaml")
+        path.write_bytes((text.replace("\n", "\r\n") if crlf else text).encode())
+        return path
+
+    def test_only_safe_new_answers_are_kept(self):
+        pairs = [{"question": "Conflict of Interest", "answer": "No"}, {"question": "Social Security Number", "answer": "123"},
+                 {"question": "Date of birth", "answer": "x"}, {"question": "Blank", "answer": ""}, {"question": "Essay", "answer": "x" * 500},
+                 {"question": "conflict of interest", "answer": "Yes"}, "junk"]
+        self.assertEqual(A.clean_answer_pairs(pairs), [{"question": "Conflict of Interest", "answer": "No"}])
+        self.assertEqual(A.clean_answer_pairs([{"question": "Pronouns", "answer": "He/Him"}], known=["pronouns"]), [])
+
+    def test_answers_are_added_to_the_file_without_touching_the_rest_and_replaced_when_the_question_repeats(self):
+        for crlf in (False, True):
+            path = self.file('contact:\n  email: "a@b.c"   # keep this comment\nextra:\n  pronouns: ""\ncustom_answers: {}   # old note\n                     #   "x": "y"\n', crlf)
+            table = A.save_custom_answers(path, [{"question": "Drug test?", "answer": "Yes"}])
+            self.assertEqual(table, {"Drug test?": "Yes"})
+            raw = path.read_bytes().decode()
+            self.assertEqual("\r\n" in raw, crlf)
+            data = yaml.safe_load(raw)
+            self.assertEqual(data["custom_answers"], {"Drug test?": "Yes"})
+            self.assertEqual(data["contact"]["email"], "a@b.c")
+            self.assertIn("# keep this comment", raw)
+            A.save_custom_answers(path, [{"question": "Relocate?", "answer": "No"}, {"question": "drug test?", "answer": "No"}])
+            self.assertEqual(yaml.safe_load(path.read_text())["custom_answers"], {"Relocate?": "No", "drug test?": "No"})
+
+    def test_a_file_without_the_section_gets_one(self):
+        path = self.file('contact:\n  email: "a@b.c"\n')
+        A.save_custom_answers(path, [{"question": "Q", "answer": 'He said "hi"'}])
+        self.assertEqual(yaml.safe_load(path.read_text())["custom_answers"], {"Q": 'He said "hi"'})
+
+
+class RetitleTests(unittest.TestCase):
+    CFG = {"titles": ["Software Engineer", "Backend Developer"], "exclude_title_words": ["senior", "staff"], "gov_titles": ["Systems Analyst"], "retail_titles": []}
+
+    def rows(self):
+        def row(i, title, status="new", source="greenhouse"):
+            return {"id": i, "title": title, "status": status, "source": source, "score": 80, "company": "Acme", "url": "u", "location": "Austin, TX"}
+        return [row("a", "Software Engineer II"), row("b", "Pharmacy Technician"), row("c", "Senior Software Engineer"), row("d", "Barista", "saved"),
+                row("e", "Barista", "applied"), row("f", "Barista", "skipped"), row("g", "Barista", "new", "manual"), row("h", "Systems Analyst I"),
+                row("i", "Backend Developer")]
+
+    def test_only_new_jobs_whose_title_no_longer_fits_are_picked(self):
+        import main
+        ids = [r["id"] for r in main.off_list_jobs(self.rows(), self.CFG)]
+        self.assertEqual(ids, ["b", "c"])          # kept: matching titles, a government title, applied, trashed, saved, and the hand-pasted job
+        ids = [r["id"] for r in main.off_list_jobs(self.rows(), self.CFG, include_saved=True)]
+        self.assertEqual(ids, ["b", "c", "d"])
+
+    def test_the_command_lists_first_and_only_moves_to_saved_and_parks_with_move(self):
+        import db
+        import main
+        moved, said = [], []
+        old_set, old_log = db.set_status_exact, main.log
+        db.set_status_exact = lambda conn, jid, status, note="": moved.append((jid, status, note))
+
+        class Conn:
+            def execute(self, sql, args=()):
+                return types.SimpleNamespace(fetchall=lambda: Retitle.rows())
+        Retitle = self
+        main.log = said.append
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        old_file, A.STATE_FILE = A.STATE_FILE, Path(tmp.name, "state.json")
+        self.addCleanup(lambda: setattr(A, "STATE_FILE", old_file))
+        try:
+            main.cmd_retitle(types.SimpleNamespace(include_saved=False, move=False), self.CFG, {}, Conn())
+            self.assertEqual(moved, [])
+            self.assertTrue(any("--move" in line for line in said))
+            main.cmd_retitle(types.SimpleNamespace(include_saved=False, move=True), self.CFG, {}, Conn())
+            self.assertEqual([(m[0], m[1]) for m in moved], [("b", "saved"), ("c", "saved")])
+            self.assertIn("no longer matches", moved[0][2])
+            state = A.load_state()
+            self.assertEqual({k: v["outcome"] for k, v in state.items()}, {"b": "parked", "c": "parked"})
+            self.assertEqual([r["id"] for r in A.pick_jobs(self.rows(), state, {}, 99)], ["a", "g", "h", "i"])   # the agent leaves them out, with every job that is not marked new
+            self.assertIn("parked by `retitle`", A.left_out_reason(self.rows()[1], state, {}))
+            moved.clear()
+            main.cmd_retitle(types.SimpleNamespace(include_saved=True, move=True), self.CFG, {}, Conn())
+            self.assertEqual(moved, [("d", "saved", "")])          # already parked ones are not moved twice; your own saved job keeps its note
+        finally:
+            db.set_status_exact, main.log = old_set, old_log
+
+
 class HelperTests(unittest.TestCase):
     def test_extract_json_tolerates_fences_and_text(self):
         self.assertEqual(A.extract_json('Sure.\n```json\n{"a": {"b": "}"}}\n```'), {"a": {"b": "}"}})
         with self.assertRaises(ValueError):
             A.extract_json("no json here")
+
+    def test_every_job_left_out_of_the_queue_is_listed_with_its_reason(self):
+        rows = [{"id": "1", "score": 95, "title": "A", "company": "Acme", "location": "Remote, CA"},
+                {"id": "2", "score": 93, "title": "B", "company": "Evil Corp", "location": "Austin, TX"},
+                {"id": "3", "score": 90, "title": "C", "company": "Fine", "location": "Austin, TX"},
+                {"id": "4", "score": 88, "title": "D", "company": "Done", "location": "Austin, TX"},
+                {"id": "5", "score": 85, "title": "E", "company": "Fine", "location": "Round Rock, TX"}]
+        applicant = {"avoid": {"companies": ["evil"], "locations": ["California"]}}
+        state = {"4": {"outcome": "trashed"}}
+        lines = A.left_out_lines(rows, state, applicant, 4)
+        self.assertEqual(len(lines), 3)
+        self.assertIn("avoided location (California)", lines[0])
+        self.assertIn("avoided company (evil)", lines[1])
+        self.assertIn("apply_state.json", lines[2])
+        self.assertEqual([r["id"] for r in A.pick_jobs(rows, state, applicant, 9)], ["3", "5"])
+
+    def test_only_unmarked_jobs_are_queued_unless_one_is_asked_for_by_name(self):
+        rows = [dict(JOB, id="n", status="new"), dict(JOB, id="s", status="saved"), dict(JOB, id="x", status="skipped")]
+        self.assertEqual([r["id"] for r in A.pick_jobs(rows, {}, {}, 9)], ["n"])
+        self.assertIn("marked saved", A.left_out_reason(rows[1], {}, {}))
+        self.assertEqual([r["id"] for r in A.pick_jobs(rows[1:2], {}, {}, 9, only_new=False)], ["s"])
 
     def test_pick_jobs_skips_handled_and_avoided(self):
         rows = [dict(JOB, id="1"), dict(JOB, id="2"), dict(JOB, id="3", company="Evil Corp"), dict(JOB, id="4")]
@@ -402,7 +625,7 @@ class PanelTests(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.commands = A.Commands(keyboard=False)
         self.stop = Path(self.tmp.name, "stop")
-        self.panel = A.Panel(self.commands, self.stop, 10, port=0)
+        self.panel = A.Panel(self.commands, self.stop, 10, port=0, autopilot=True)
         self.addCleanup(self.panel.close)
         self.base = self.panel.url.split("?")[0]
         self.token = self.panel.token
@@ -425,6 +648,19 @@ class PanelTests(unittest.TestCase):
                 return r.status
         except urllib.error.HTTPError as ex:
             return ex.code
+
+    def test_the_apply_and_autopilot_buttons_work_and_show_in_the_status(self):
+        code, page = self.get(f"/?t={self.token}")
+        self.assertIn("Apply to this job", page)
+        self.assertIn("Autopilot", page)
+        self.assertTrue(json.loads(self.get(f"/status?t={self.token}")[1])["autopilot"])           # this panel was started in autopilot
+        self.assertEqual(self.post({"t": self.token, "cmd": "autopilot", "on": False}), 200)
+        self.assertFalse(self.panel.autopilot)
+        self.assertFalse(json.loads(self.get(f"/status?t={self.token}")[1])["autopilot"])
+        self.assertEqual(self.post({"t": self.token, "cmd": "go"}), 200)
+        self.assertEqual(self.commands.get(1), "g")
+        self.assertEqual(self.post({"t": "wrong", "cmd": "autopilot", "on": True}), 403)
+        self.assertFalse(self.panel.autopilot)
 
     def test_the_page_and_status_need_the_token(self):
         self.assertEqual(self.get("/")[0], 403)
@@ -557,7 +793,7 @@ class RatingTests(unittest.TestCase):
         run = self.runner([FakeSession([{"found": True, "rating": 4.1, "reviews": "500", "matched": "Acme", "url": "u"}])])
         panel_tmp = tempfile.TemporaryDirectory()
         self.addCleanup(panel_tmp.cleanup)
-        panel = A.Panel(A.Commands(keyboard=False), Path(panel_tmp.name, "stop"), 5, port=0)
+        panel = A.Panel(A.Commands(keyboard=False), Path(panel_tmp.name, "stop"), 5, port=0, autopilot=True)
         self.addCleanup(panel.close)
         panel.update(job=info)
         ap = A.Applier({"contact": {}}, dict(SETTINGS), Tracker(), lambda *_: None, A.Commands(keyboard=False), None, None, None, panel=panel,

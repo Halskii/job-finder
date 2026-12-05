@@ -230,6 +230,7 @@ def database_url() -> str:
 
 def _ensure_schema(raw: psycopg.Connection) -> None:
     """Create the tables, the view and the row-level security policies if they are not there yet. Safe to run again."""
+    raw.execute("SET LOCAL lock_timeout = '20s'")           # another program holding a table open must not freeze this one forever
     raw.execute("SELECT pg_advisory_xact_lock(7305421)")   # two processes starting together do not both create things
     raw.execute(SCHEMA)
     for table in PRIVATE_TABLES:
@@ -269,7 +270,13 @@ def connect(url: str | None = None, *, schema: str | None = None, user: int | st
         key = (url, schema)
         with _ready_lock:
             if key not in _ready:
-                _ensure_schema(raw)
+                try:
+                    _ensure_schema(raw)
+                except Exception as ex:
+                    if type(ex).__name__ == "LockNotAvailable":
+                        raise RuntimeError("The database is busy: another program is holding it (a running `apply`, the viewer, or a stuck python "
+                                           "window). Close it and try again.") from None
+                    raise
                 _ready.add(key)
         if user is False:
             uid = None
