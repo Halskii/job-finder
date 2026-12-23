@@ -35,8 +35,9 @@ request_delay: 0.4        # seconds between HTTP requests (be polite to job boar
 # Check it with: python main.py claude-check    (see "Using your Claude plan" in the README)
 claude_backend: api
 # claude_cli: {command: claude, parallel: 4, timeout_seconds: 600}   # only with plan: where the program is, how many run at once, how long one answer may take
-profile_model: claude-sonnet-5-5   # used by `main.py profile` to read resume.pdf
-tailor_model: claude-fable-5-1     # used by the viewer's "Tailor resume" and "Cover letter" buttons
+profile_model: claude-sonnet-5-6   # used by `main.py profile` to read resume.pdf
+tailor_model: claude-fable-5-2     # used by the viewer's "Tailor resume" and "Cover letter" buttons
+# cover_letter_model: claude-sonnet-5-6   # a different model for cover letters only (default: tailor_model)
 # Where the Tailor resume and Cover letter buttons save their PDF and Word files. Leave these out to use each person's own Optimized Resumes folder (right for a server).
 # Name folders only for a copy that one person uses: everyone who signs in shares them. A folder that does not exist yet is made.
 # resume_folder: C:/Users/you/Downloads/resumes
@@ -46,10 +47,10 @@ tips_model: claude-haiku-5-5       # used by the "Interview prep" button on a jo
 tips_web_search: true              # let it search the web for what candidates report (about 1 cent per search, plus the extra tokens)
 
 scoring:
-  model: claude-haiku-5-5            # cheap first pass (it thinks briefly at low effort, see scorer.py); claude-sonnet-5-5 costs about 17 times as much
+  model: claude-haiku-5-5            # cheap first pass (it thinks briefly at low effort, see scorer.py); claude-sonnet-5-6 costs about 17 times as much
   # Other models a person can switch to in the app (a menu in the top bar, shown only when this list has something in it). Each model's scores are
   # kept apart, so switching shows that model's scores and back again; jobs a model has not scored show no score until it has, which the page offers to do.
-  # models: [claude-sonnet-5-5, claude-opus-5-5]
+  # models: [claude-sonnet-5-6, claude-opus-5-6]
   max_per_run: 40                    # cap LLM calls per `main.py run` to control cost
   initial_batch: 50                  # the web app scores this many of a user's best matches at once, so there is something to read straight away
   batch_size: 50                     # then keeps going in background batches of this size
@@ -85,7 +86,7 @@ exclude_title_words: [senior, sr, staff, principal, lead, manager, director, hea
 # your own list, or mix: [auto, devops, "machine learning"] adds extra words to the derived ones.
 workday_search_terms: auto
 workday_max_pages: 3
-workday_workers: 48       # Workday sites read at the same time (each site still gets one request at a time)
+workday_workers: 128      # Workday sites read at the same time (each site still gets one request at a time)
 detail_workers: 16        # servers asked for full postings at the same time (same rule: one request at a time per server)
 fetch_workers: 8          # board readers PER PLATFORM (Greenhouse, Ashby, Gem, ... each get this many, all at once; twice as many where every board has its own server)
 host_workers: 8           # the most requests in flight to any one server. A server that answers "slow down" (429) is waited out, asked again, and then gets half as many
@@ -122,6 +123,8 @@ platforms:
   gem: true
   personio: true
   workday: true
+  oraclehcm: true          # employers on Oracle Recruiting Cloud, stored as boards (hosted_sites.py)
+  icims: true              # the same for iCIMS portals
 
 # Aggregator feeds, each on when `enabled: true`. Each is fetched at most once per `min_hours` (default 6; Remotive asks for
 # at most ~4 requests a day). Job links go to the feed's own site, as their terms require. Remotive details:
@@ -368,15 +371,19 @@ retailers:
 
 # The apply agent (python main.py apply). Every setting here is optional; these are the defaults.
 # apply:
-#   model: claude-sonnet-5-5       # runs on your Claude plan
+#   model: claude-sonnet-5-6       # runs on your Claude plan
 #   effort: medium
 #   tailor: true                  # make a tailored resume and cover letter for each job first
 #   resume_file: resume/My Resume.pdf   # the base resume to upload; by default resume.pdf, else the newest *resume*.pdf in resume/
 #   glassdoor: true               # show the company's Glassdoor rating on the control panel (read in your Chrome; cached 30 days)
 #   glassdoor_cache_days: 30
+#   report_model: claude-opus-5-6 # work from this scoring model's report (its scores and order) instead of the one shown in the app; `apply --model opus` does the same for one run
 #   autopilot: false              # false: wait for you to press Apply before each job; true: go on to each next job by itself (also a button on the control panel)
 #   min_glassdoor_rating: 2.0     # a company rated below this on Glassdoor goes to your Trash without being applied to (0 = off; unknown ratings never block)
 #   summary_model: claude-haiku-5-5  # writes the one-paragraph job summary shown on the control panel
 #   max_applications: 10          # most applications finished per session (each uses a lot of your plan limit)
 #   poll_seconds: 30              # how often it looks at the page for the confirmation after you press Submit
 #   review_timeout_minutes: 90    # give up waiting for a submit on one job after this long
+
+email_scan:
+  model: claude-haiku-5-5            # reads rejection-sounding emails for `python main.py emails`; it only ever sees mail that names a company you applied to

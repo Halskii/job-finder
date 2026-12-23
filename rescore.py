@@ -15,7 +15,7 @@ back by its limit. The site-wide pause switch (`limits: paused`) still stops the
 
 Two things make a rescore cheaper than scoring the same jobs one by one:
 - Prompt caching. Every call sends the same profile and resume ahead of the posting, so that part is marked for caching and read back
-  at a fraction of the price after the first call (about a twentieth on Claude Opus 5.5 and Sonnet 5.5, a tenth elsewhere).
+  at a fraction of the price after the first call (about a twentieth on Claude Opus and Sonnet 5.5 and 5.6, a tenth elsewhere).
 - `--batch` sends the jobs to Anthropic's Message Batches API, which charges half the price and takes minutes to hours instead of
   answering at once. The batches' ids are written to the database as soon as they are made, so stopping the command (Ctrl-C, a closed
   window, a restart) loses nothing: the batches keep running on Anthropic's side, and running the same command again collects them
@@ -62,7 +62,7 @@ def cache_read_multiplier(model: str) -> float:
     """What reading the prompt cache costs, as a multiple of the model's input price."""
     if re.match(r"claude-(?:fable|mythos)-5-[12]", model):
         return 0.025
-    if re.match(r"claude-(?:opus|sonnet)-5-5", model):
+    if re.match(r"claude-(?:opus|sonnet)-5-[56]", model):
         return 0.05
     return 0.1
 
@@ -337,6 +337,8 @@ def run(who, *, redo_all: bool = False, limit: int | None = None, dry_run: bool 
     if profile is None:
         log(f"{label} has no profile yet, which scoring needs.")
         return 1
+    import experience
+    profile = experience.attach(profile, userdata.home(uid))      # with the person's experience sheet (experience.yaml), when they have one
     if limits.paused() and not dry_run:
         log(limits.PAUSED + " (limits: paused in config.yaml)")
         return 1

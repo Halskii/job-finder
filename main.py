@@ -23,6 +23,7 @@ from urllib.parse import urlparse
 import db
 import boards
 import discovery
+import hosted_sites
 import feed_sources
 import filters
 import gov_sources
@@ -81,7 +82,7 @@ def log(msg: str) -> None:
     print(msg, flush=True)
 
 
-PLATFORMS = [kind for kind, _, _ in discovery.BOARD_FETCHERS] + ["workday"]   # the names `platforms:` in config.yaml accepts
+PLATFORMS = [kind for kind, _, _ in discovery.BOARD_FETCHERS] + ["workday", *hosted_sites.SYSTEMS]   # the names `platforms:` in config.yaml accepts
 
 
 def platform_enabled(cfg: dict, name: str) -> bool:
@@ -102,7 +103,12 @@ def _hand_on(got: list, sink) -> tuple[list, int]:
     return got, n
 
 
-OWN_SERVER = {"personio", "recruitee", "bamboohr"}   # platforms where every company's board is on a server of its own
+OWN_SERVER = {"personio", "bamboohr"}   # platforms where every company's board is on a server of its own (Recruitee's count requests together)
+_spent: dict[str, list] = {}           # family -> [(seconds, source)], filled while a fetch runs, for the "slowest sources" lines
+
+
+def _note(family: str, name: str, t0: float) -> None:
+    _spent.setdefault(family, []).append((time.time() - t0, str(name)))
 
 
 def _clock(seconds: float) -> str:
@@ -128,6 +134,7 @@ def collect(cfg: dict, conn=None, outcomes: list | None = None, sink=None, known
             log(f"  {kind:10s} turned off (config.yaml `platforms`, or its site does not allow programs), {len(src[kind])} board(s) not read")
     workday = (src.get("workday", []) or []) if platform_enabled(cfg, "workday") else []
     sources.reset_gates(cfg.get("host_workers"))
+    _spent.clear()
     feed_plan = plan_feeds(cfg, conn)          # the only part that needs the database, so it is done here, before the threads start
     board_outcomes: list = []
     workday_outcomes: list = []
@@ -136,6 +143,10 @@ def collect(cfg: dict, conn=None, outcomes: list | None = None, sink=None, known
                 ("feeds", lambda: read_feeds(feed_plan, cfg)),
                 ("government", lambda: collect_government(cfg)),
                 ("retail", lambda: collect_retail(cfg, sink))]
+    hosted_outcomes: list = []
+    hosted = {name: src[name] for name in hosted_sites.SYSTEMS if src.get(name) and platform_enabled(cfg, name)}
+    if hosted:
+        families.append(("hosted", lambda: collect_hosted(cfg, hosted, delay, hosted_outcomes, sink)))
     took: dict[str, float] = {}
 
     def timed(name, fn):
@@ -151,13 +162,20 @@ def collect(cfg: dict, conn=None, outcomes: list | None = None, sink=None, known
     for fut in futures:          # in the order above, whatever order they finished in; a family that failed outright raises here
         jobs += fut.result()
     if outcomes is not None:
-        outcomes += board_outcomes + workday_outcomes
+        outcomes += board_outcomes + workday_outcomes + hosted_outcomes
     if timings is not None:
         timings.update(took)
     log("  Time per family (read side by side): " + ", ".join(f"{name} {_clock(took.get(name, 0))}" for name, _ in families))
+    for name, _ in families:
+        worst = sorted(_spent.get(name, []), reverse=True)[:6]
+        if worst and worst[0][0] >= 20:
+            log(f"  Slowest in {name} ({len(_spent[name])} sources): " + ", ".join(f"{label} {_clock(sec)}" for sec, label in worst))
     slowed = {host: n for host, n in sources.pushbacks.items() if n}
     if slowed:
-        log("  Asked to slow down by: " + ", ".join(f"{host} ({n}x)" for host, n in sorted(slowed.items())) + ". Waited and asked again; nothing was skipped for it.")
+        log("  Asked to slow down by: " + ", ".join(f"{host} ({n}x)" for host, n in sorted(slowed.items())) + ". Waited and asked again.")
+    if sources.refused:
+        log("  STILL REFUSING after every retry: " + ", ".join(sorted(sources.refused)) + ". Their sources were skipped this time (they stay on your list and "
+            "their stored postings are kept). The server is probably blocking this address for a while: try again later.")
     return jobs
 
 
@@ -224,10 +242,12 @@ def collect_retail(cfg: dict, sink=None) -> list[sources.Job]:
 
     def one(item):
         conf = conf_all.get(item[0]) or {}
+        t0 = time.time()
         try:
             got, err = getattr(retail_sources, item[2])(conf.get("search_terms") or terms, conf.get("pages", 8), delay), None
         except Exception as e:   # a site that is down or renamed must not stop the others
             got, err = [], e
+        _note("retail", item[0], t0)
         return (item, *_hand_on(got, sink), err)
 
     jobs: list[sources.Job] = []
@@ -244,21 +264,23 @@ def collect_retail(cfg: dict, sink=None) -> list[sources.Job]:
 
 
 def collect_workday(cfg: dict, entries: list[dict], delay: float, outcomes: list | None = None, sink=None) -> list[sources.Job]:
-    """Read every Workday site. Sites are different servers, so many are read at once (`workday_workers`, default 48);
+    """Read every Workday site. Sites are different servers, so many are read at once (`workday_workers`, default 128);
     each site is still read one request at a time, with `request_delay` between requests."""
     terms, pages = filters.workday_terms(cfg), cfg.get("workday_max_pages", 3)
     gov_terms = terms + [t for t in filters.base_title_strings(cfg.get("gov_titles", [])) if t not in terms]
     retail_terms = terms + [t for t in filters.base_title_strings(cfg.get("retail_titles", [])) if t not in terms]
 
     def one(entry):
+        t0 = time.time()
         try:   # an entry marked `gov: true` (a city, university, or agency) is also searched with the government titles, and `retail: true` with the retail ones
             got, err = sources.fetch_workday(entry, gov_terms if entry.get("gov") else retail_terms if entry.get("retail") else terms, pages, delay), None
         except Exception as e:   # a site that is down or renamed must not stop the others
             got, err = [], e
+        _note("workday", entry.get("name", entry["tenant"]), t0)
         return (entry, *_hand_on(got, sink), err)
 
     jobs: list[sources.Job] = []
-    with ThreadPoolExecutor(max_workers=max(1, min(len(entries) or 1, int(cfg.get("workday_workers", 48)))), thread_name_prefix="workday") as pool:
+    with ThreadPoolExecutor(max_workers=max(1, min(len(entries) or 1, int(cfg.get("workday_workers", 128)))), thread_name_prefix="workday") as pool:
         futures = [pool.submit(one, e) for e in entries]
         done = {}
         for fut in as_completed(futures):
@@ -273,6 +295,33 @@ def collect_workday(cfg: dict, entries: list[dict], delay: float, outcomes: list
             jobs += got
             if outcomes is not None:
                 outcomes.append(("workday", entry, boards.status_of(err)))
+    return jobs
+
+
+def collect_hosted(cfg: dict, boards_by_system: dict, delay: float, outcomes: list | None = None, sink=None) -> list[sources.Job]:
+    """Read the employers stored as Oracle Recruiting Cloud and iCIMS boards (hosted_sites.py), with the same search words as Workday.
+    Each is on a server of its own, so `hosted_workers` (32) are read at once, one request at a time each."""
+    terms = filters.workday_terms(cfg)
+    plan = [(system, entry) for system, entries in boards_by_system.items() for entry in entries]
+
+    def one(item):
+        system, entry = item
+        t0 = time.time()
+        try:
+            got, err = hosted_sites.FETCHERS[system](entry, terms, delay), None
+        except Exception as e:   # a site that is down or renamed must not stop the others
+            got, err = [], e
+        _note("hosted", entry.get("name") or entry["host"], t0)
+        return (item, *_hand_on(got, sink), err)
+
+    jobs: list[sources.Job] = []
+    with ThreadPoolExecutor(max_workers=max(1, min(len(plan) or 1, int(cfg.get("hosted_workers", 32)))), thread_name_prefix="hosted") as pool:
+        for (system, entry), got, n, err in pool.map(one, plan):
+            name = entry.get("name") or entry["host"]
+            log(f"  {system:10s} {name:18s} skipped ({type(err).__name__}: {str(err)[:70]})" if err else f"  {system:10s} {name:18s} {n:4d} postings")
+            jobs += got
+            if outcomes is not None:
+                outcomes.append((system, entry, boards.status_of(err)))
     return jobs
 
 
@@ -327,8 +376,10 @@ def collect_government(cfg: dict) -> list[sources.Job]:
 
     def reader(name: str, label: str, fetch, check_empty: bool = True):
         def run() -> list[sources.Job]:
+            t0 = time.time()
             try:
                 got = fetch()
+                _note("government", name, t0)
                 log(f"  {name:12s} {label:14s} {len(got):4d} postings")
                 if not got and check_empty:
                     log(f"             {name}: no postings found; the site's page layout may have changed")
@@ -617,6 +668,7 @@ def cmd_run(args, cfg, profile, conn) -> None:
     log(f"Resume context: {'loaded' if resume_text else 'none (add resume.txt)'}")
     scfg = cfg.get("scoring", {})
     limit = run_cap(args.limit, scfg)
+    db.settle_model(conn)      # with scoring.keep_other_scores: one model, and a job another model scored is not scored again
     # jobs stored before an exclusion was added must not be scored (that would waste API credits)
     todo = visible(db.unscored(conn, limit * 4), loc_excl)[:limit]
     workers = max(1, int(scfg.get("workers", 8)))
@@ -624,34 +676,54 @@ def cmd_run(args, cfg, profile, conn) -> None:
     log(f"\nScoring {len(todo)} jobs with {model}, {workers} at a time...")
     t2 = time.time()
     tok_in = tok_out = 0
-    stopped = False      # set when a plan run meets a failure every further call would repeat
+
+    import experience
+    scoring_profile = experience.attach(profile, ROOT)      # with experience.yaml from the project folder, when there is one
 
     def score_one(row):
-        return scorer.score_job(client, model, profile, row, cfg.get("min_pay", 0), resume_text)
+        return scorer.score_job(client, model, scoring_profile, row, cfg.get("min_pay", 0), resume_text)
 
     # The API calls run in worker threads. Results are stored here, one at a time, because a SQLite connection
     # belongs to the thread that made it.
-    with ThreadPoolExecutor(max_workers=workers) as pool:
-        futures = {pool.submit(score_one, row): row for row in todo}
-        for i, fut in enumerate(as_completed(futures), 1):
-            row = futures[fut]
-            try:
-                res = fut.result()
-                db.save_score(conn, row["id"], res["fit_score"], res["verdict"], res)
-                tok_in += res.get("_in", 0)
-                tok_out += res.get("_out", 0)
-                log(f"  [{i}/{len(todo)}] {res['fit_score']:3d} {res['verdict']:5s} {row['company']} - {row['title']}")
-            except CancelledError:      # not started: a failure that every call would repeat stopped the run (below)
-                continue
-            except Exception as e:
-                if plan and getattr(e, "code", None) in PLAN_FATAL:
-                    if not stopped:
-                        stopped = True
-                        log(f"  Stopped: {e}")
-                        for f in futures:
-                            f.cancel()
+    wait_ok = bool(scfg.get("wait_for_limit_reset", True))
+    total, n = len(todo), 0
+    while todo:
+        finished, limit_said = set(), None      # jobs dealt with in this pass; what Claude Code said if the plan limit was reached
+        stopped = False
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            futures = {pool.submit(score_one, row): row for row in todo}
+            for fut in as_completed(futures):
+                row = futures[fut]
+                try:
+                    res = fut.result()
+                    db.save_score(conn, row["id"], res["fit_score"], res["verdict"], res)
+                    tok_in += res.get("_in", 0)
+                    tok_out += res.get("_out", 0)
+                    n += 1
+                    finished.add(row["id"])
+                    log(f"  [{n}/{total}] {res['fit_score']:3d} {res['verdict']:5s} {row['company']} - {row['title']}")
+                except CancelledError:      # not started: a failure that every call would repeat stopped the run (below)
                     continue
-                log(f"  [{i}/{len(todo)}] error on {row['title']}: {type(e).__name__}: {str(e)[:80]}")
+                except Exception as e:
+                    if plan and getattr(e, "code", None) in PLAN_FATAL:
+                        if getattr(e, "code", None) == "plan_limit":
+                            limit_said = limit_said or str(getattr(e, "message", e))
+                        if not stopped:
+                            stopped = True
+                            log(f"  Stopped: {e}")
+                            for f in futures:
+                                f.cancel()
+                        continue
+                    n += 1
+                    finished.add(row["id"])
+                    log(f"  [{n}/{total}] error on {row['title']}: {type(e).__name__}: {str(e)[:80]}")
+        todo = [row for row in todo if row["id"] not in finished]
+        if not (todo and limit_said and wait_ok):
+            break
+        import claudecli      # the plan limit: wait for the reset, then score the rest (Ctrl-C ends the wait and the run)
+        claudecli.wait_for_limit(limit_said, lambda text: log(f"\n{text} {len(todo)} jobs are still to score. Press Ctrl-C to stop instead."),
+                                 buffer_minutes=float(scfg.get("limit_buffer_minutes", 3)), retry_minutes=float(scfg.get("limit_retry_minutes", 30)))
+        log("The wait is over. Carrying on.")
     log(f"Scoring took {time.time() - t2:.0f}s")
     price = scfg.get("price_per_million_tokens", {})
     cost = tok_in / 1e6 * price.get("input", 0) + tok_out / 1e6 * price.get("output", 0)
@@ -671,10 +743,12 @@ def visible(rows, loc_excl) -> list:
 
 def write_report(conn, cfg) -> Path | None:
     """Write reports/<today>.md with the best scored jobs, highest score first. Rerunning on the same day overwrites it."""
+    import userdata
     scfg = cfg.get("scoring", {})
     size = scfg.get("report_size", 1000)
-    rows = visible(db.top(conn, size * 4, scfg.get("report_min_score", 60)),
-                   filters.compile_exclusions(cfg.get("exclude_locations", [])))[:size]
+    min_score = userdata.report_min_score(getattr(conn, "user_id", None), scfg.get("report_min_score", 60))   # the profile's own cutoff, if it set one
+    rows = db.one_per_role(conn, visible(db.top(conn, size * 4, min_score),      # one opening per role, and none for a role already applied to
+                                         filters.compile_exclusions(cfg.get("exclude_locations", []))))[:size]
     out_dir = ROOT / "reports"
     out_dir.mkdir(exist_ok=True)
     path = out_dir / f"{date.today().isoformat()}.md"
@@ -701,8 +775,10 @@ def write_report(conn, cfg) -> Path | None:
 
 
 def cmd_list(args, cfg, profile, conn) -> None:
+    import userdata
     scfg = cfg.get("scoring", {})
-    rows = visible(db.top(conn, args.top * 4, args.min_score if args.min_score is not None else scfg.get("report_min_score", 60)),
+    default_min = userdata.report_min_score(getattr(conn, "user_id", None), scfg.get("report_min_score", 60))   # the profile's own cutoff, if it set one
+    rows = visible(db.top(conn, args.top * 4, args.min_score if args.min_score is not None else default_min),
                    filters.compile_exclusions(cfg.get("exclude_locations", [])))[:args.top]
     if not rows:
         log("Nothing scored at that threshold yet. Run: python main.py run")
@@ -990,6 +1066,39 @@ def cmd_retitle(args, cfg, profile, conn) -> None:
     log(f"Moved {len(rows)} job(s) to Saved. The apply agent will leave them out.")
 
 
+def cmd_experience(args, cfg, profile, conn) -> None:
+    """Your experience sheet (experience.yaml in your own folder): make a blank one if you have none, and say what scoring reads from it."""
+    import experience
+    import userdata
+    home = userdata.home(int(args.user) if args.user else conn.user_id)
+    target = experience.path(home)
+    if not target.exists():
+        experience.make(home)
+        log(f"Made a blank sheet: {target}\nOpen it, mark each line (the top of the file says how), then run this again.")
+        return
+    trouble = experience.problem(home)
+    if trouble:
+        log(f"The sheet cannot be read, so scoring is NOT using it:\n  {trouble}")
+        return
+    n = experience.counts(home)
+    log(f"{target}\n  {n['answered']} skills answered, {n['blank']} left blank (blank ones fall back to your profile), {n['requirements']} requirements answered.")
+    sheet = experience.summary(home) or {}
+    for key, label in (("years_used_at_work", "Years at work"), ("used_at_work_years_not_given", "Used at work"), ("some_exposure_only", "Some exposure"),
+                       ("no_experience", "No experience")):
+        got = sheet.get(key)
+        if got:
+            names = [f"{k} {v:g}" for k, v in got.items()] if isinstance(got, dict) else list(got)
+            log(f"  {label} ({len(names)}): {', '.join(names)}")
+    if args.show:
+        log("\nWhat is added to your profile for scoring:\n" + json.dumps(sheet, indent=1, ensure_ascii=False))
+    log("\nScores already given do not change by themselves. To score again with this sheet:  python main.py rescore --user <your id or email> --all")
+
+
+def cmd_emails(args, cfg, profile, conn) -> None:
+    import email_scan
+    sys.exit(email_scan.run(conn, cfg, args))
+
+
 def cmd_apply(args, cfg, profile, conn) -> None:
     import apply_agent
     sys.exit(apply_agent.run(conn, cfg, args))
@@ -1018,6 +1127,7 @@ def main() -> None:
     l = sub.add_parser("list", help="show top scored jobs from the database")
     l.add_argument("--top", type=int, default=20)
     l.add_argument("--min-score", type=int)
+    l.add_argument("--profile", help="work on one of your search profiles (its name or number, from the Profile menu on the jobs page) instead of the main one")
     p = sub.add_parser("profile", help="rebuild profile.json from resume.pdf (shows a diff, asks before writing)")
     p.add_argument("--apply", action="store_true", help="write the changes without asking")
     rs = sub.add_parser("rescore", help="admin: score one person's jobs again with the model now in config.yaml (a command on the server only)")
@@ -1031,6 +1141,10 @@ def main() -> None:
     m.add_argument("id", help="job id or any unique fragment of it")
     m.add_argument("status")
     m.add_argument("note", nargs="?")
+    em = sub.add_parser("emails", help="read your Gmail (read-only) and mark the jobs on your tracker that rejected you")
+    em.add_argument("--dry-run", action="store_true", help="show what would be marked and change nothing")
+    em.add_argument("--days", type=int, help="how many days of mail to read (default: back to your oldest open application, at most 120)")
+    em.add_argument("--max", type=int, help="read at most this many emails (default 1500)")
     d = sub.add_parser("discover", help="find job boards by company name (Greenhouse, Lever, Ashby, SmartRecruiters)")
     d.add_argument("names", nargs="*", help="company names")
     d.add_argument("--file", help="text file with one company name per line")
@@ -1055,14 +1169,28 @@ def main() -> None:
     ap_.add_argument("--limit", type=int, help="most applications to finish this session (default: apply.max_applications in config.yaml, 10)")
     ap_.add_argument("--min-score", type=int, help="only jobs scoring at least this (default: report_min_score)")
     ap_.add_argument("--job", help="apply to one job only: part of its ID from the report")
+    ap_.add_argument("--model", help="work from this scoring model's report: a name or part of one, such as opus or sonnet (default: apply.report_model, else the model shown in the app)")
     ap_.add_argument("--no-tailor", action="store_true", help="use your base resume.pdf; do not make a tailored resume and cover letter first")
     ap_.add_argument("--dry-run", action="store_true", help="only list the jobs it would work on, in order")
     ap_.add_argument("--no-panel", action="store_true", help="no control-panel page; use the keyboard (g, s, d, f, l, a, q) instead")
     ap_.add_argument("--autopilot", action="store_true", help="start in autopilot: do not wait for the Apply button before each job")
     ap_.add_argument("--no-open", action="store_true", help="start the control panel but do not open it in your browser")
+    ap_.add_argument("--company", action="append", help="only jobs at this company (repeat for several; whole words, any case)")
+    ap_.add_argument("--not-company", action="append", help="never jobs at this company (repeat for several)")
+    ap_.add_argument("--title", action="append", help="only jobs whose title has this word, such as analyst (repeat for several: any one will do)")
+    ap_.add_argument("--not-title", action="append", help="never jobs whose title has this word (repeat for several)")
+    ap_.add_argument("--location", action="append", help="only jobs in this place, such as Texas or Austin (repeat for several: any one will do)")
+    ap_.add_argument("--not-location", action="append", help="never jobs in this place (repeat for several)")
+    ap_.add_argument("--remote-only", action="store_true", help="only remote jobs")
+    ap_.add_argument("--saved-filters", action="store_true", help="use the filters saved on the Agent tab for this profile (the Run agent button does this)")
+    ap_.add_argument("--profile", help="apply for one of your search profiles (its name or number, from the Profile menu on the jobs page) instead of the main one")
     rt = sub.add_parser("retitle", help="after you change `titles`: list (and with --move, put in Saved) the jobs whose titles no longer fit, so the apply agent skips them")
     rt.add_argument("--move", action="store_true", help="actually move them to Saved and keep them out of the apply queue (without it, only list them)")
     rt.add_argument("--include-saved", action="store_true", help="also park jobs you already saved for later (by default only new ones are moved)")
+    rt.add_argument("--profile", help="work on one of your search profiles (its name or number, from the Profile menu on the jobs page) instead of the main one")
+    ex = sub.add_parser("experience", help="your experience sheet (experience.yaml): make a blank one, or show what scoring reads from it")
+    ex.add_argument("--user", help="the account's number (default: your own)")
+    ex.add_argument("--show", action="store_true", help="also print exactly what is added to the profile for scoring")
     sub.add_parser("apply-check", help="test the apply agent's pieces (Claude sign-in, applicant.yaml, resume, Chrome connection) without applying to anything")
     sub.add_parser("apply-stop", help="tell a running `apply` to stop (from another window)")
     args = ap.parse_args()
@@ -1080,12 +1208,22 @@ def main() -> None:
         import tailor
         sys.exit(apply_agent.check({"apply": tailor.config_value("apply", {})}) if args.cmd == "apply-check" else apply_agent.stop_request())
     conn = db.connect()
+    if getattr(args, "profile", None):       # a search profile is a hidden account of this one (see profiles.py): work as it
+        import profiles
+        items = profiles.list_profiles(conn, conn.user_id)
+        pid = profiles.resolve(conn, conn.user_id, args.profile)
+        if pid is None:
+            sys.exit(f"There is no profile called {args.profile!r}. Yours are: {', '.join(p['name'] for p in items)}.")
+        if pid != conn.user_id:
+            conn.close()
+            conn = db.connect(user=pid)
+        log(f"Working on the profile {next(p['name'] for p in items if p['id'] == pid)!r}.")
     cfg = discovery.load_config(ROOT, conn)
     profile = json.loads((ROOT / "profile.json").read_text(encoding="utf-8")) if (ROOT / "profile.json").exists() else {}
     # Every command takes the same four arguments, even those that ignore some of them.
     {"run": cmd_run, "list": cmd_list, "mark": cmd_mark, "profile": cmd_profile,
      "discover": cmd_discover, "workday-add": cmd_workday_add, "crawl": cmd_crawl, "reformat": cmd_reformat,
-     "fetch": cmd_fetch, "invite": cmd_invite, "usage": cmd_usage, "rescore": cmd_rescore, "apply": cmd_apply, "retitle": cmd_retitle}[args.cmd](args, cfg, profile, conn)
+     "fetch": cmd_fetch, "invite": cmd_invite, "usage": cmd_usage, "rescore": cmd_rescore, "apply": cmd_apply, "emails": cmd_emails, "retitle": cmd_retitle, "experience": cmd_experience}[args.cmd](args, cfg, profile, conn)
 
 
 if __name__ == "__main__":

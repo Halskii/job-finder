@@ -186,7 +186,7 @@ def load_matches(uid: int) -> dict:
     scoring = tailor.config_value("scoring", {}) or {}
     conn = _db(uid)
     try:
-        rows = db.top(conn, int(scoring.get("report_size", 1000)), int(scoring.get("report_min_score", 60)))
+        rows = db.one_per_role(conn, db.top(conn, int(scoring.get("report_size", 1000)), matches_min_score(uid)))      # one opening per role, and none for a role already applied to
         return {"title": "Your matches", "jobs": [job_dict(r) for r in rows]}
     finally:
         conn.close()
@@ -394,9 +394,10 @@ def add_manual_job(uid: int, text: str, url: str = "", company: str = "", title:
     return result
 
 
-def matches_min_score() -> int:
-    """The lowest score the list of matches shows."""
-    return int((tailor.config_value("scoring", {}) or {}).get("report_min_score", 60))
+def matches_min_score(uid: int | None = None) -> int:
+    """The lowest score the list of matches shows: this person's own number (each search profile has one), else the site's."""
+    default = int((tailor.config_value("scoring", {}) or {}).get("report_min_score", 60))
+    return default if uid is None else userdata.report_min_score(uid, default)
 
 
 def check_job_for(uid: int, job_id: str) -> dict:
@@ -411,7 +412,7 @@ def check_job_for(uid: int, job_id: str) -> dict:
 def check_summary_for(uid: int) -> dict:
     conn = _db(uid)
     try:
-        return liveness.summary(conn, matches_min_score())
+        return liveness.summary(conn, matches_min_score(uid))
     finally:
         conn.close()
 
@@ -423,9 +424,10 @@ def models_for(uid: int) -> dict:
     import pipeline
     conn = _db(uid)
     try:
-        active, counts = db.active_model(conn), db.model_counts(conn)
+        active, counts = db.settle_model(conn), db.model_counts(conn)      # with scoring.keep_other_scores: the one model, with other models' scores kept on show
         names = pipeline.allowed_models()
-        names += [m for m in [active, *counts] if m not in names]        # one chosen earlier that the config no longer lists still shows
+        if len(names) > 1:
+            names += [m for m in [active, *counts] if m not in names]        # one chosen earlier that the config no longer lists still shows
         looking = conn.execute("SELECT COUNT(*) AS n, COUNT(*) FILTER (WHERE score IS NULL AND COALESCE(description, '') <> '') AS waiting"
                                " FROM jobs WHERE status IN ('new', 'saved')").fetchone()
         return {"models": [{"id": m, "label": pipeline.model_label(m), "scored": counts.get(m, 0)} for m in names], "active": active,
@@ -441,7 +443,7 @@ def choose_model(uid: int, model: str) -> dict:
         raise ValueError(model)
     conn = _db(uid)
     try:
-        if db.active_model(conn) != model:
+        if db.settle_model(conn) != model:
             db.set_active_model(conn, model)
     finally:
         conn.close()
@@ -539,6 +541,7 @@ h1{font-size:22px;margin:0 0 4px}.sub{color:var(--mute);margin:0 0 14px}
 .dl-row{display:flex;align-items:center;gap:8px}.dl-label{min-width:96px;color:var(--ink);font-weight:600}
 .dl .btn{padding:4px 12px;font-size:13px;color:var(--accent)}
 .dl-warn{color:var(--warn);margin-top:6px}
+#outreach-box .dl{margin:0 0 12px}.person{border:1px solid var(--line);border-radius:8px;padding:10px 12px;margin:8px 0;max-width:720px}.person h3{margin:0 0 2px;font-size:15px}.draft{white-space:pre-wrap;background:var(--bg,#f6f7f8);border-radius:6px;padding:8px 10px;margin:6px 0;font-size:14px}.person .row{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:4px}
 #skills-box .dl{margin:0 0 10px}.skill-list{max-width:640px}
 #role-box .dl{margin:0 0 10px;max-width:680px}#role-box input{flex:1;min-width:0;padding:6px 9px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--ink);font:inherit}
 .role-p{margin:0}.role-bullets{margin:0;padding-left:20px}
@@ -555,6 +558,7 @@ h2{font-size:13px;text-transform:uppercase;letter-spacing:.06em;color:var(--mute
 .tabs{display:grid;grid-template-columns:1fr 1fr;gap:6px}
 .tab{padding:7px 10px;border:1px solid var(--line);border-radius:6px;text-align:center;text-decoration:none;color:var(--ink);font-weight:600}
 .tab.on{background:var(--accent);border-color:var(--accent);color:var(--on-accent)}
+.tab[hidden]{display:none}#tab-agent{grid-column:1 / -1}      /* the Agent tab (only on the computer that runs the app) gets a row of its own */
 .btn.apply{background:var(--good);border-color:var(--good);color:var(--on-accent);font-weight:600}
 .btn.apply:hover{filter:brightness(1.1)}
 .stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px;margin:14px 0 8px}
@@ -617,7 +621,7 @@ td.actions-cell .btn{display:block;width:100%;padding:4px 8px;margin:0 0 4px}td.
 }
 @media (max-width:760px){body{flex-direction:column;height:auto}nav{width:auto}#list{max-height:45vh}#filters{max-height:40vh}main{padding:52px 16px 16px}}   /* the list scrolls on its own; the filters can grow the sidebar */
 </style></head><body>
-<nav><header><div class="tabs"><a class="tab" id="tab-matches" href="#">Matches</a><a class="tab" id="tab-saved" href="#saved">Saved <span id="scount"></span></a><a class="tab" id="tab-prep" href="#prep">Interview Prep <span id="pcount"></span></a><a class="tab" id="tab-tracker" href="#tracker">Tracker <span id="tcount"></span></a></div><select id="report" aria-label="Report"></select><div class="searchrow"><input id="q" placeholder="Search title or company" aria-label="Search by title or company"><button class="btn" id="filter-btn" type="button" aria-expanded="false" aria-controls="filters" title="Filter by place, match score and salary"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 5h18l-7 8v6l-4 2v-8z"/></svg><span>Filters</span><span id="filter-badge" hidden></span></button><select id="sort" aria-label="Sort jobs by" title="Sort the list"><option value="score">Best match</option><option value="salary">Highest salary</option><option value="posted">Newest posted</option></select></div><div id="chips" class="chips" hidden></div><div id="filters" hidden></div></header><div id="fetchbar" hidden></div><div id="modelbar" hidden></div><div id="progress" hidden></div><div id="list"></div></nav>
+<nav><header><div class="tabs"><a class="tab" id="tab-matches" href="#">Matches</a><a class="tab" id="tab-saved" href="#saved">Saved <span id="scount"></span></a><a class="tab" id="tab-prep" href="#prep">Interview Prep <span id="pcount"></span></a><a class="tab" id="tab-tracker" href="#tracker">Tracker <span id="tcount"></span></a><a class="tab" id="tab-agent" href="#agent" hidden>Agent</a></div><select id="report" aria-label="Report"></select><div class="searchrow"><input id="q" placeholder="Search title or company" aria-label="Search by title or company"><button class="btn" id="filter-btn" type="button" aria-expanded="false" aria-controls="filters" title="Filter by place, match score and salary"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 5h18l-7 8v6l-4 2v-8z"/></svg><span>Filters</span><span id="filter-badge" hidden></span></button><select id="sort" aria-label="Sort jobs by" title="Sort the list"><option value="score">Best match</option><option value="salary">Highest salary</option><option value="posted">Newest posted</option></select></div><div id="chips" class="chips" hidden></div><div id="filters" hidden></div></header><div id="fetchbar" hidden></div><div id="modelbar" hidden></div><div id="progress" hidden></div><div id="list"></div></nav>
 <div id="toasts" role="status" aria-live="polite"></div>
 <dialog id="confirm-dlg" aria-labelledby="confirm-title" aria-describedby="confirm-msg"><h3 id="confirm-title"></h3><p id="confirm-msg"></p>
 <div class="actions"><button class="btn" id="confirm-cancel"></button><button class="btn" id="confirm-ok"></button></div></dialog>
@@ -664,6 +668,7 @@ td.actions-cell .btn{display:block;width:100%;padding:4px 8px;margin:0 0 4px}td.
 const $=s=>document.querySelector(s);
 const el=(tag,props={},...kids)=>{const e=document.createElement(tag);Object.assign(e,props);kids.forEach(k=>e.append(k));return e};
 let jobs=[],reportName="",tracker=null,lastJob="";
+let trackerQuery="",emailInfo=null,emailTimer=null;      // the tracker's search box; the rejection-email check (only offered on the computer that runs the app)
 const APPLIED=["applied","interview","offer","accepted","rejected","withdrawn"];
 const STATUS_LABEL={applied:"Applied",interview:"Interview",offer:"Offer received",accepted:"Offer accepted",rejected:"Rejected",withdrawn:"Withdrawn"};
 const fmt=(iso,opts)=>new Date(iso+"T00:00:00").toLocaleDateString(undefined,opts);
@@ -714,12 +719,14 @@ addEventListener("error",e=>{console.error(e.error||e.message);toast("Something 
 const MATCHES="__matches__",SAVED="__saved__",PREP="__prep__",TRASH="__trash__";   // the report menu's entries for jobs you saved and jobs with interview prep, from any report
 const EMPTY={[MATCHES]:"No matches to show yet. They appear here as they are scored.",[SAVED]:"Nothing saved yet. Open a job and click Save for later.",[PREP]:"No interview prep yet. Open a job and click Interview prep.",[TRASH]:"The trash is empty. Jobs you discard show up here."};
 let reportNames=[],savedCount=0,prepCount=0,trashCount=0;
-function markTabs(inTracker){   // which of the four tabs is lit
-  $("#tab-tracker").classList.toggle("on",inTracker);
-  $("#tab-saved").classList.toggle("on",!inTracker&&reportName===SAVED);
-  $("#tab-prep").classList.toggle("on",!inTracker&&reportName===PREP);
-  $("#tab-matches").classList.toggle("on",!inTracker&&reportName!==SAVED&&reportName!==PREP&&reportName!==TRASH);
-  $("#trash-btn").classList.toggle("on",!inTracker&&reportName===TRASH);
+function markTabs(inTracker,inAgent){   // which of the tabs is lit
+  const other=!inTracker&&!inAgent;
+  $("#tab-tracker").classList.toggle("on",!!inTracker);
+  $("#tab-agent").classList.toggle("on",!!inAgent);
+  $("#tab-saved").classList.toggle("on",other&&reportName===SAVED);
+  $("#tab-prep").classList.toggle("on",other&&reportName===PREP);
+  $("#tab-matches").classList.toggle("on",other&&reportName!==SAVED&&reportName!==PREP&&reportName!==TRASH);
+  $("#trash-btn").classList.toggle("on",other&&reportName===TRASH);
 }
 function fillReportMenu(){
   $("#report").replaceChildren(el("option",{value:SAVED,textContent:"★ Saved jobs"+(savedCount?" ("+savedCount+")":"")}),
@@ -1004,6 +1011,8 @@ function restoreFormatting(j){   // a posting stored as plain text gets its head
 function route(){
   const id=decodeURIComponent(location.hash.slice(1));
   const inTracker=id==="tracker";
+  if(id==="agent"){markSelected();renderAgent();return}
+  clearTimeout(agentTimer);
   markTabs(inTracker);
   if(inTracker){markSelected();renderTracker();return}
   const j=jobs.find(x=>x.id===id);markSelected();
@@ -1031,6 +1040,9 @@ function route(){
   buttons.append(el("button",{className:"btn",id:"skills-btn",textContent:SKILLS_LABEL,
     title:"A list of the skills on your profile that this posting asks for, ready to copy into the application. Uses Claude once (a fraction of a cent).",
     onclick:()=>skillsFor(j)}));
+  buttons.append(el("button",{className:"btn",id:"outreach-btn",textContent:OUTREACH_LABEL,
+    title:"Who to message on LinkedIn about this job (a recruiter, the team's manager), with search links that open LinkedIn for you and a draft message for each. Uses Claude once; the answer is saved with the job.",
+    onclick:()=>outreachFor(j,false)}));
   buttons.append(el("button",{className:"btn",id:"role-btn",textContent:ROLE_LABEL,
     title:"A description of your most recent job (or another company you name), worded to fit this posting, ready to paste into the application. Uses Claude once (a few cents).",
     onclick:()=>roleFor(j,(roleState[j.id]||{}).employer)}));
@@ -1040,12 +1052,12 @@ function route(){
   const card=el("div",{className:"card"},saveButton(j),
     el("h1",{textContent:j.title}),el("p",{className:"sub",textContent:j.company+(meta?"  ·  "+meta:"")}),el("div",{id:"pay-est",className:"muted"}),el("div",{id:"closed-note",className:"closed-note",hidden:true}),
     el("div",{},el("span",{className:"verdict "+(j.verdict||""),textContent:(j.verdict||"")+" "+j.score}),el("span",{textContent:j.reason||""})),
-    buttons,note,el("div",{id:"skills-box"}),el("div",{id:"role-box"}),
+    buttons,note,el("div",{id:"outreach-box"}),el("div",{id:"skills-box"}),el("div",{id:"role-box"}),
     ...list("Matched",j.matched,"good"),...list("Missing required",j.missing_required,"bad"),...list("Dealbreakers",j.dealbreakers,"bad"),
     ...(j.resume_angle?[el("h2",{textContent:"Resume angle"}),el("div",{textContent:j.resume_angle})]:[]),
     el("h2",{textContent:"Posting"}),
     el("div",{id:"desc"},...(j.description?markdown(j.description):[el("p",{textContent:"No stored description. Use the button above to read the original posting."})])));
-  $("#main").replaceChildren(card);$("#main").scrollTop=0;paintDocs(j.id);paintSkills(j.id);paintRole(j.id);paintPayEst(j);paintClosed(j);
+  $("#main").replaceChildren(card);$("#main").scrollTop=0;paintDocs(j.id);paintSkills(j.id);paintOutreach(j.id);loadOutreach(j);paintRole(j.id);paintPayEst(j);paintClosed(j);
   restoreFormatting(j);
   if(reportName===PREP&&prepJobId!==j.id&&!prepStreaming)openPrep(j,false);   // from the Interview Prep list, show its saved prep
 }
@@ -1143,6 +1155,56 @@ async function makeDoc(kind,j,request){
   paintDocs(j.id);
 }
 const SKILLS_LABEL="Skills";
+const OUTREACH_LABEL="Who to message";
+const outreachState={};   // job id -> {running, width, result, message, asked}
+function copyButton(label,text){
+  const b=el("button",{className:"btn",textContent:label});
+  b.onclick=async()=>{try{await navigator.clipboard.writeText(text);b.textContent="Copied"}catch(e){b.textContent="Select the text and copy it"}
+    setTimeout(()=>{b.textContent=label},2000)};
+  return b;
+}
+function paintOutreach(id){
+  const btn=$("#outreach-btn"),box=$("#outreach-box");
+  if(!btn||decodeURIComponent(location.hash.slice(1))!==id)return;   // some other job is on screen
+  const st=outreachState[id]||{};
+  btn.disabled=!!st.running;
+  if(st.running){btn.style.minWidth=st.width+"px";btn.replaceChildren(el("span",{className:"spinner"}));btn.setAttribute("aria-label","Working")}
+  else{btn.textContent=OUTREACH_LABEL;btn.style.minWidth="";btn.removeAttribute("aria-label")}
+  const r=st.result;
+  if(!r){box.replaceChildren(...(st.message?[el("div",{className:"muted",style:"margin:0 0 8px",textContent:st.message})]:[]));return}
+  const link=(text,url)=>el("a",{className:"btn",href:url,target:"_blank",rel:"noopener noreferrer",textContent:text});
+  const parts=[el("div",{className:"dl-row"},el("span",{className:"dl-label",textContent:"Who to message"}),
+    link("All recruiters at this company",r.company_link),
+    el("button",{className:"btn",textContent:"Write again",title:"Make a new set of suggestions and drafts (uses Claude once more)",onclick:()=>outreachFor(st.j,true)}))];
+  parts.push(el("div",{className:"muted",textContent:"The buttons open LinkedIn's own search in a new tab. You choose the person and send the message; nothing is sent or looked up for you."+(r.tip?" "+r.tip:"")}));
+  for(const n of r.named||[])parts.push(el("div",{className:"person"},el("h3",{textContent:n.name+(n.role?" ("+n.role+")":"")}),
+    el("div",{className:"muted",textContent:"Named in the posting."}),el("div",{className:"row"},link("Find on LinkedIn",n.link))));
+  for(const p of r.people||[]){
+    const over=p.note.length>r.note_limit;
+    parts.push(el("div",{className:"person"},el("h3",{textContent:p.title}),el("div",{className:"muted",textContent:p.why}),
+      el("div",{className:"row"},link("Search LinkedIn: "+p.search,p.link)),
+      el("div",{className:"muted",style:"margin-top:8px",textContent:"Connection note ("+p.note.length+" of "+r.note_limit+" characters"+(over?", too long":"")+")"}),
+      el("div",{className:"draft",textContent:p.note}),el("div",{className:"row"},copyButton("Copy note",p.note)),
+      ...(p.message?[el("div",{className:"muted",style:"margin-top:8px",textContent:"Message once you are connected"}),
+        el("div",{className:"draft",textContent:p.message}),el("div",{className:"row"},copyButton("Copy message",p.message))]:[])));
+  }
+  box.replaceChildren(el("div",{className:"dl"},...parts));
+}
+async function loadOutreach(j){   // a write-up made earlier is shown at once, at no cost; nothing is made here
+  if(outreachState[j.id])return;
+  outreachState[j.id]={asked:true,j};
+  try{const r=(await post("/api/outreach",{id:j.id,saved_only:true})).result;if(r&&!outreachState[j.id].running)outreachState[j.id]={result:r,j}}catch(e){}
+  paintOutreach(j.id);
+}
+async function outreachFor(j,again){
+  const btn=$("#outreach-btn");
+  const old=outreachState[j.id]||{};
+  if(old.result&&!again){paintOutreach(j.id);$("#outreach-box").scrollIntoView({block:"nearest"});return}
+  outreachState[j.id]={running:true,width:btn?btn.offsetWidth:120,j,result:old.result};paintOutreach(j.id);
+  try{outreachState[j.id]={result:(await post("/api/outreach",{id:j.id,refresh:!!again})).result,j}}
+  catch(e){fail("Couldn't work out who to message",e);outreachState[j.id]={message:"That didn't finish. "+friendly(e),j,result:old.result}}
+  paintOutreach(j.id);
+}
 const skillsState={};   // job id -> {running, width, skills, message}; kept here so the list is still there when you come back to the job
 function paintSkills(id){
   const btn=$("#skills-btn"),box=$("#skills-box");
@@ -1256,13 +1318,16 @@ let modelInfo=null;   // the scoring models you can look at, which one you are l
 const modelLabel=id=>((modelInfo&&modelInfo.models.find(m=>m.id===id))||{}).label||id;
 function paintModels(){
   const m=modelInfo,sel=$("#model-sel"),bar=$("#modelbar");
-  if(!m||!m.choice){sel.hidden=true;bar.hidden=true;return}   // one model only: there is nothing to choose
-  sel.hidden=false;
-  sel.replaceChildren(...m.models.map(x=>el("option",{value:x.id,textContent:x.label+(x.scored?" · "+x.scored+" scored":"")})));
-  sel.value=m.active;
+  if(!m){sel.hidden=true;bar.hidden=true;return}
+  sel.hidden=!m.choice;   // one model only: there is nothing to choose, but the jobs still to score are shown below all the same
+  if(m.choice){
+    sel.replaceChildren(...m.models.map(x=>el("option",{value:x.id,textContent:x.label+(x.scored?" · "+x.scored+" scored":"")})));
+    sel.value=m.active;
+  }
   const name=modelLabel(m.active);
   if(!m.waiting){bar.hidden=true;return}
-  bar.replaceChildren(el("span",{textContent:name+" has not scored "+m.waiting+" of the "+m.looking_at+" jobs you are looking at, so they have no score here. "}),
+  bar.replaceChildren(el("span",{textContent:m.choice?name+" has not scored "+m.waiting+" of the "+m.looking_at+" jobs you are looking at, so they have no score here. "
+      :m.waiting+" of the "+m.looking_at+" jobs you are looking at have no score yet. They are scored once, with "+name+". "}),
     el("button",{className:"btn",type:"button",textContent:m.waiting>SCORE_FIRST?"Score the best "+SCORE_FIRST:"Score them with "+name,title:"Read each one with this model, the ones the other model liked best first: uses its paid calls",onclick:()=>scoreWithModel(m.waiting>SCORE_FIRST?SCORE_FIRST:null)}),
     ...(m.waiting>SCORE_FIRST?[el("button",{className:"btn",type:"button",textContent:"Score all "+m.waiting,title:"Read every one with this model: uses a paid call each",onclick:()=>scoreWithModel(null)})]:[]));
   bar.hidden=false;
@@ -1456,12 +1521,116 @@ $("#prep-regen").onclick=()=>{
   const j=jobs.find(x=>x.id===prepJobId)||{id:prepJobId,title:$("#prep-title").textContent.replace("Interview prep: ",""),company:""};
   ask({title:"Write new interview prep?",message:"Claude will write it again and replace the saved answer. This uses a few cents of API credit.",confirmText:"Write it again"}).then(yes=>{if(yes)openPrep(j,true)});
 };
+let agentTimer=null;
+const FIELD_STYLE="width:100%;box-sizing:border-box;padding:7px 9px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--ink);font:inherit";
+function agentPassed(items){   // the rows of "what the agent did lately"
+  return items.map(i=>el("tr",{},el("td",{textContent:(i.at||"").slice(5,16),style:"white-space:nowrap"}),
+    el("td",{textContent:i.company}),
+    el("td",{},i.url?el("a",{href:i.url,target:"_blank",rel:"noopener noreferrer",textContent:i.title}):el("span",{textContent:i.title})),
+    el("td",{textContent:(i.outcome||"").replace(/^./,c=>c.toUpperCase()),style:"white-space:nowrap"}),
+    el("td",{textContent:i.note,className:"muted",style:"font-size:13px"})));
+}
+function updateAgent(d){
+  const running=!!d.running;
+  $("#ag-state").textContent=running?"Running since "+(d.started||"")+(d.limit?" (up to "+d.limit+" applications)":"")
+    :d.exit_code==null?"Not running.":d.exit_code===0?"Last run finished.":"Last run stopped with an error (code "+d.exit_code+"). See the log below.";
+  $("#ag-start").disabled=running;$("#ag-stop").disabled=!running;
+  const log=$("#ag-log");log.textContent=(d.log||[]).join("\n")||"Nothing yet. The agent's output shows here while it runs.";log.scrollTop=log.scrollHeight;
+  const t=(d.recent||{}).today||{},chips=Object.keys(t).sort().map(k=>k.replace(/^./,c=>c.toUpperCase())+" "+t[k]);
+  $("#ag-today").textContent=chips.length?"Today: "+chips.join(" · "):"Nothing handled by the agent today.";
+  const body=$("#ag-recent");body.replaceChildren(...agentPassed(((d.recent||{}).items)||[]));
+}
+async function renderAgent(){
+  markTabs(false,true);
+  clearTimeout(agentTimer);
+  const main=$("#main");
+  let d;
+  try{d=await api("/api/agent?detail=1")}catch(e){main.replaceChildren(el("div",{className:"empty",textContent:"Could not load the agent page. "+friendly(e)}));return}
+  if(location.hash!=="#agent")return;
+  if(!d.available){main.replaceChildren(el("div",{className:"empty",textContent:"The agent runs on the computer that hosts this app. Open the app on that computer (at localhost) to use it."}));return}
+  const f=d.filters||{};
+  const area=(id,label,hint,list)=>el("label",{style:"display:grid;gap:4px;font-size:13px"},el("span",{textContent:label}),
+    el("textarea",{id,rows:3,placeholder:hint,value:(list||[]).join("\n"),style:FIELD_STYLE+";resize:vertical"}));
+  const num=(id,label,hint,val,min,max)=>el("label",{style:"display:grid;gap:4px;font-size:13px"},el("span",{textContent:label}),
+    el("input",{id,type:"number",min:String(min),max:String(max),step:"1",placeholder:hint,value:val==null?"":String(val),style:FIELD_STYLE}));
+  const grid="display:grid;grid-template-columns:1fr 1fr;gap:12px;margin:10px 0";
+  const read=()=>({companies_only:$("#ag-co").value,companies_never:$("#ag-con").value,title_words:$("#ag-ti").value,title_exclude:$("#ag-tin").value,
+    locations_only:$("#ag-lo").value,locations_exclude:$("#ag-lon").value,remote_only:$("#ag-remote").checked,
+    min_score:$("#ag-min").value.trim()===""?null:Number($("#ag-min").value),max_per_company:Number($("#ag-cap").value)||0,limit:Number($("#ag-limit").value)||10});
+  const save=async(quiet)=>{const r=await post("/api/agent/filters",read());if(!quiet)toast("Filters saved","The Run agent button and this page use them for this profile.","info");return r};
+  const start=el("button",{id:"ag-start",className:"btn apply",textContent:"Run agent",title:"Run the agent in autopilot with these filters",onclick:async()=>{
+    try{
+      const r=await save(true),n=r.filters.limit;
+      if(!(await ask({title:"Run the agent in autopilot?",message:"It fills in applications and submits them by itself, using your Chrome, for up to "+n+" jobs that pass the filters below.",confirmText:"Run agent"})))return;
+      updateAgent({...(await post("/api/agent/start",{limit:n,autopilot:true})),recent:agentRecent});
+      toast("Agent started","Its control panel opens in your browser once it has jobs.","info");
+    }catch(e){fail("Couldn't start the agent",e)}}});
+  const stop=el("button",{id:"ag-stop",className:"btn",textContent:"Stop agent",title:"Stop after the job it is on",onclick:async()=>{
+    try{await post("/api/agent/stop",{});toast("Stopping","The agent stops within a few seconds.","info")}catch(e){fail("Couldn't stop the agent",e)}}});
+  let agentRecent=d.recent;
+  main.replaceChildren(el("div",{className:"card"},
+    el("h1",{textContent:"Apply agent"}),
+    el("p",{className:"sub",textContent:"Runs on this computer, in your Chrome. Filters only narrow which of this profile's matches the agent works on; your lists and reports stay as they are."}),
+    el("div",{className:"row",style:"align-items:center;gap:10px;flex-wrap:wrap"},start,stop,el("span",{id:"ag-state",className:"muted"})),
+    el("div",{id:"ag-today",className:"muted",style:"margin:8px 0;font-size:13px"}),
+    el("pre",{id:"ag-log",style:"max-height:220px;overflow:auto;white-space:pre-wrap;font-size:12px;padding:10px;border:1px solid var(--line);border-radius:6px;background:var(--bg);margin:0 0 6px"}),
+    el("h2",{textContent:"Filters"}),
+    el("p",{className:"sub",style:"margin:0",textContent:"One entry per line (or separated by commas). Leave a box empty to not filter on it. Words match whole words, any case: Meta is not Metabase, and TX is not Texas, so list both."}),
+    el("div",{style:grid},area("ag-co","Only these companies","e.g. Stripe",f.companies_only),area("ag-con","Never these companies","e.g. Oracle",f.companies_never)),
+    el("div",{style:grid},area("ag-ti","Title has one of these words","e.g. analyst, risk",f.title_words),area("ag-tin","Title has none of these words","e.g. intern, senior director",f.title_exclude)),
+    el("div",{style:grid},area("ag-lo","Only these places","e.g. Texas, TX, Austin, Remote",f.locations_only),area("ag-lon","Never these places","e.g. California",f.locations_exclude)),
+    el("div",{style:"display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin:10px 0"},
+      num("ag-min","Minimum score for this run","profile default",f.min_score,0,100),
+      num("ag-cap","Most per company","no limit",f.max_per_company||null,1,50),
+      num("ag-limit","Applications per run","10",f.limit,1,200)),
+    el("label",{className:"check"},el("input",{type:"checkbox",id:"ag-remote",checked:!!f.remote_only}),document.createTextNode(" Remote jobs only")),
+    el("div",{className:"row",style:"margin:12px 0"},el("button",{className:"btn",textContent:"Save filters",onclick:()=>save(false).catch(e=>fail("Couldn't save the filters",e))})),
+    el("h2",{textContent:"What the agent did lately"}),
+    el("table",{className:"trk"},el("thead",{},el("tr",{},...["When","Company","Role","Result","Note"].map(h=>el("th",{textContent:h})))),el("tbody",{id:"ag-recent"}))));
+  updateAgent(d);
+  const poll=()=>{agentTimer=setTimeout(async()=>{
+    if(location.hash!=="#agent")return;
+    try{const n=await api("/api/agent?detail=1");agentRecent=n.recent;updateAgent(n)}catch(e){}
+    poll();
+  },3000)};
+  poll();
+}
+function trackerMatches(a,q){   // every word typed must appear in the company, the role or the status
+  const hay=(a.company+" "+a.title+" "+(STATUS_LABEL[a.status]||a.status||"")).toLowerCase();
+  return q.toLowerCase().split(/\s+/).filter(Boolean).every(w=>hay.includes(w));
+}
+async function checkEmail(){
+  try{
+    emailInfo=await post("/api/emails/start",{});
+    toast("Checking your email","Reading your Gmail (read-only) for rejections. This takes a minute or two.","info");
+    if(location.hash==="#tracker")renderTracker(true);
+    pollEmail();
+  }catch(e){fail("Couldn't check your email",e)}
+}
+function pollEmail(){
+  clearTimeout(emailTimer);
+  emailTimer=setTimeout(async()=>{
+    try{
+      const r=await api("/api/emails"),was=emailInfo&&emailInfo.running;
+      emailInfo=r;
+      if(r.running){pollEmail()}
+      else if(was){
+        const log=r.log||[];
+        if(r.exit_code)toast("The email check could not finish",log.slice(-2).join(" ")||"See emails_web.log in the project folder.","error");
+        else toast("Email check finished",log.slice(-1)[0]||"Done.","info");
+        await refreshTracker();await reloadJobs();
+      }
+      if(location.hash==="#tracker")renderTracker(true);
+    }catch(e){}
+  },3000);
+}
 function renderTracker(keepScroll){
   const scrolled=$("#main").scrollTop;
   markTabs(true);
   if(!tracker){$("#main").replaceChildren(el("div",{className:"empty",textContent:"Loading..."}));refreshTracker();return}
   const s=tracker.stats,short={weekday:"short",month:"short",day:"numeric"};
-  const rows=tracker.applications.map(a=>{
+  const shown=tracker.applications.filter(a=>trackerMatches(a,trackerQuery));
+  const rows=shown.map(a=>{
     const date=el("input",{type:"date",value:a.applied_at,max:s.today,"aria-label":"Date applied"});
     date.onchange=async()=>{
       try{await post("/api/applied-date",{id:a.id,date:date.value});await refreshTracker();await reloadJobs()}
@@ -1480,7 +1649,17 @@ function renderTracker(keepScroll){
   });
   const table=rows.length
     ?el("table",{className:"trk"},el("thead",{},el("tr",{},...[["Date applied",130],["Company",0],["Role",0],["Status",150],["Interview",100],["",84]].map(([h,w])=>el("th",{textContent:h,style:w?"width:"+w+"px":""})))),el("tbody",{},...rows.flat()))
-    :el("div",{className:"empty",style:"margin-top:8vh",textContent:"No applications yet. Open a job on the Matches tab and click “Mark as applied”."});
+    :el("div",{className:"empty",style:"margin-top:8vh",textContent:tracker.applications.length?"No application matches \u201c"+trackerQuery.trim()+"\u201d.":"No applications yet. Open a job on the Matches tab and click “Mark as applied”."});
+  const hadFocus=document.activeElement&&document.activeElement.id==="trk-q";
+  const search=el("input",{type:"search",id:"trk-q",value:trackerQuery,placeholder:"Search by company, role or status",autocomplete:"off","aria-label":"Search your applications",
+    style:"flex:1;max-width:380px;padding:7px 10px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--ink);font:inherit"});
+  search.oninput=()=>{trackerQuery=search.value;renderTracker(true)};
+  const tools=[search,el("span",{className:"sub",style:"margin:0",textContent:trackerQuery.trim()?shown.length+" of "+tracker.applications.length:""})];
+  if(emailInfo&&emailInfo.available){
+    const busy=!!emailInfo.running;
+    tools.push(el("button",{className:"btn",id:"email-btn",textContent:busy?"Checking email...":"Check email for rejections",disabled:busy,style:"margin-left:auto",
+      title:"Read your Gmail (read-only) and mark the applications that sent you a rejection. Same as python main.py emails.",onclick:checkEmail}));
+  }
   $("#main").replaceChildren(el("div",{className:"card"},
     el("h1",{textContent:"Application tracker"}),
     el("p",{className:"sub",textContent:"Counts include every job marked as applied, whatever happened next (interview, offer, rejection)."}),
@@ -1488,13 +1667,9 @@ function renderTracker(keepScroll){
       stat("This week",s.week,fmt(s.week.start,short)+" – "+fmt(s.week.end,short)),
       stat("This month",s.month,s.month.label),
       stat("All time",s.all,"since you started tracking")),
-    el("h2",{textContent:"Applications"}),table));
+    el("h2",{textContent:"Applications"}),el("div",{style:"display:flex;gap:10px;align-items:center;margin:0 0 12px"},...tools),table));
+  if(hadFocus){const q=$("#trk-q");q.focus();q.setSelectionRange(q.value.length,q.value.length)}   // typing re-draws the table; keep the cursor in the box
   $("#main").scrollTop=keepScroll?scrolled:0;   // staying where you were when only adding or editing a round
-}
-function step(d){
-  const ids=[...document.querySelectorAll(".item")].map(a=>a.dataset.id);if(!ids.length)return;
-  const i=ids.indexOf(decodeURIComponent(location.hash.slice(1)));
-  location.hash="#"+encodeURIComponent(ids[Math.max(0,Math.min(ids.length-1,i+d))]);
 }
 addEventListener("hashchange",route);
 $("#q").addEventListener("input",renderList);
@@ -1502,8 +1677,6 @@ $("#sort").value=sortBy;
 $("#sort").addEventListener("change",()=>{sortBy=$("#sort").value;try{localStorage.setItem("sort",sortBy)}catch(e){}renderList()});
 loadFilters();syncFilterPanel();
 $("#filter-btn").addEventListener("click",()=>setFiltersOpen($("#filters").hidden));
-addEventListener("keydown",e=>{if(e.target.matches("input,select")||e.ctrlKey||e.metaKey||e.altKey)return;
-  if(e.key==="j")step(1);else if(e.key==="k")step(-1)});
 $("#tab-matches").addEventListener("click",async e=>{
   e.preventDefault();
   if((reportName===SAVED||reportName===PREP||reportName===TRASH)&&reportNames.length)await openReport(reportNames[0]);   // back from a list to the newest report
@@ -1537,13 +1710,62 @@ function setTheme(t,save){   // Dark (the default) or Light; the choice is remem
 }
 document.querySelectorAll("#theme-toggle button").forEach(b=>b.addEventListener("click",()=>setTheme(b.dataset.theme,true)));
 setTheme(document.documentElement.dataset.theme==="light"?"light":"dark",false);
-api("/api/me").then(me=>{
+api("/api/me").then(async me=>{
   const box=$("#account");
+  let list=[];
+  try{list=(await api("/api/profiles")).profiles||[]}catch(e){}   // the search profiles of this sign-in: each has its own resume, titles and scores
+  const current=String(me.id);
+  const sw=el("select",{id:"profile-sel",className:"btn",title:"Switch search profile. Each profile has its own resume, job titles, scores and tracker."});
+  list.forEach(p=>sw.append(el("option",{value:String(p.id),textContent:p.name,selected:String(p.id)===current})));
+  sw.append(el("option",{value:"__new",textContent:"+ New profile..."}));
+  sw.onchange=async()=>{
+    const v=sw.value;
+    try{
+      if(v==="__new"){
+        const name=(prompt("Name the new profile, for example Finance. It starts empty, with its own resume and job titles.")||"").trim();
+        if(!name){sw.value=current;return}
+        await post("/api/profiles",{name});location.href="/profile";return;   // a new profile starts on the profile page: resume first
+      }
+      await post("/api/profiles/switch",{id:Number(v)});location.reload();
+    }catch(e){sw.value=current;toast("Could not change profile",friendly(e))}
+  };
+  let agent=null;
+  try{agent=await api("/api/agent")}catch(e){}      // only offered on the computer that runs the app
+  let ab=null;
+  $("#tab-agent").hidden=!(agent&&agent.available);      // the Agent tab, like the button, only on the computer that runs the app
+  if(agent&&agent.available){
+    ab=el("button",{className:"btn",id:"agent-btn",textContent:"Run agent"});
+    let was=false;
+    const lastLine=a=>(a.log||[]).slice(-1)[0]||"See apply_web.log in the project folder.";
+    const paint=a=>{
+      if(was&&!a.running)toast("The agent finished",lastLine(a),"info");      // it ended (nothing to do, an error, or all done): say what it said
+      was=!!a.running;
+      ab.textContent=a.running?"Stop agent":"Run agent";ab.title=a.running?"The agent is running. Stop it after the job it is on.":"Run the apply agent for this profile in autopilot: it fills in applications and submits them by itself."};
+    paint(agent);
+    ab.onclick=async()=>{
+      try{
+        const now=await api("/api/agent");
+        if(now.running){
+          if(!confirm("Stop the apply agent after the job it is on?"))return;
+          paint(await post("/api/agent/stop",{}));toast("Stopping","The agent stops within a few seconds.","info");return;
+        }
+        const n=prompt("Run the apply agent in AUTOPILOT for this profile. It fills in applications and submits them by itself, using your Chrome.\n\nHow many applications this run?","10");
+        if(n===null)return;
+        was=true;      // so that an agent which ends at once is still reported
+        paint(await post("/api/agent/start",{limit:Number(n)||10,autopilot:true}));toast("Agent started","Its control panel opens in your browser once it has jobs. Press Stop agent here to stop it.","info");
+        setTimeout(async()=>{try{paint(await api("/api/agent"))}catch(e){}},3000);      // one that ends at once is reported here
+      }catch(e){toast("Agent",friendly(e))}
+    };
+    setInterval(async()=>{try{paint(await api("/api/agent"))}catch(e){}},5000);
+  }
   box.replaceChildren(el("span",{className:"who",textContent:me.name||me.email,title:me.email}),
-    el("a",{className:"btn",href:"/profile",textContent:"Profile",title:"Your resume, job titles and search limits"}),
+    ...(list.length?[sw]:[]),
+    ...(ab?[ab]:[]),
+    el("a",{className:"btn",href:"/profile",textContent:"Profile",title:"This profile's resume, job titles and search limits"}),
     el("button",{className:"btn",textContent:"Sign out",onclick:async()=>{try{await post("/auth/logout",{})}catch(e){}location.href="/login"}}));
   box.hidden=false;
 }).catch(()=>{});
+api("/api/emails").then(r=>{emailInfo=r;if(r.running)pollEmail();if(location.hash==="#tracker")renderTracker(true)}).catch(()=>{});
 refreshTracker();
 loadModels();
 pollProgress();pollFetch();

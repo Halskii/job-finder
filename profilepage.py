@@ -38,7 +38,7 @@ input:focus,textarea:focus,select:focus{outline:2px solid var(--accent);outline-
 </style></head><body>
 <header><a href="/">&larr; Back to your jobs</a><span id="who" class="hint"></span></header>
 <main>
-<h1>Your profile</h1>
+<h1 id="title">Your profile</h1>
 <p class="lead">Tell us about your experience and we will suggest the job titles to search for. Everything is yours to edit, and nothing is saved until you press Save.</p>
 <div class="banner" id="banner" hidden></div>
 
@@ -69,6 +69,10 @@ input:focus,textarea:focus,select:focus{outline:2px solid var(--accent);outline-
 <div class="row">
 <div><label for="min_pay">Minimum yearly pay in USD <small>(0 = no minimum; postings that do not list pay are kept)</small></label><input type="number" id="min_pay" min="0" max="1000000" step="1000"></div>
 <div><label for="max_age">Show postings from the last</label><select id="max_age"><option value="7">7 days</option><option value="14">14 days</option><option value="30">30 days</option><option value="60">60 days</option><option value="90">90 days</option></select></div>
+</div>
+<div class="row">
+<div><label for="min_score">Smallest match score to show <small>(0 to 100; empty = the default, <span id="min_default">60</span>)</small></label><input type="number" id="min_score" min="0" max="100" step="1" placeholder="default"></div>
+<div><p class="hint">Raise it for a search where your resume has little to match on, so weak matches stay out of your list and report. This profile only.</p></div>
 </div>
 <label class="check"><input type="checkbox" id="us_only"> Only jobs in the United States</label>
 <label for="exclude_locations">Skip jobs in these places <small>(commas; a state, a city, or "Remote - Canada". Remote jobs are kept unless an entry says remote)</small></label>
@@ -108,9 +112,17 @@ input:focus,textarea:focus,select:focus{outline:2px solid var(--accent);outline-
 
 <div class="actions"><button class="btn primary" id="save">Save and see my jobs</button><button class="btn" id="skip" hidden>Skip for now</button></div>
 <div class="status" id="save-status" role="status"></div>
+<section id="s-profile" style="margin-top:36px">
+<h2>This search profile</h2>
+<p class="hint">A profile is a separate search with its own resume, job titles, scores and tracker, for looking at another field without touching this one. Switch profiles, or make a new one, from the menu at the top of your jobs page.</p>
+<label for="pf-name">Profile name</label><input type="text" id="pf-name" maxlength="40" autocomplete="off">
+<div class="actions"><button class="btn" id="pf-rename">Rename</button><button class="btn" id="pf-delete" hidden style="color:var(--bad);border-color:var(--bad)">Delete this profile</button></div>
+<div class="status" id="pf-status" role="status"></div>
+</section>
+
 <section id="s-delete" style="margin-top:36px">
 <h2>Delete my account</h2>
-<p class="hint">Deletes your account, resume, profile, jobs, notes and generated files right away. This cannot be undone. See <a href="/privacy">Privacy</a>.</p>
+<p class="hint">Deletes your account and every search profile in it, with their resumes, jobs, notes and generated files, right away. This cannot be undone. See <a href="/privacy">Privacy</a>.</p>
 <label for="del-confirm">Type your email address to confirm</label><input type="text" id="del-confirm" autocomplete="off" spellcheck="false">
 <div class="actions"><button class="btn" id="delete" style="color:var(--bad);border-color:var(--bad)">Delete my account</button></div>
 <div class="status" id="delete-status" role="status"></div>
@@ -145,6 +157,7 @@ function fill(settings,profile){
   $("#max_age").value=String(settings.max_age_days||30);
   if($("#max_age").value!==String(settings.max_age_days)){$("#max_age").add(new Option(settings.max_age_days+" days",String(settings.max_age_days)));$("#max_age").value=String(settings.max_age_days)}
   $("#us_only").checked=settings.us_only!==false;
+  $("#min_score").value=settings.min_score==null?"":String(settings.min_score);
   $("#exclude_locations").value=(settings.exclude_locations||[]).join(", ");
   setProfile(profile||{},true);
 }
@@ -160,7 +173,7 @@ function setProfile(p,all){
 function collect(){
   return {
     settings:{titles:lines($("#titles").value),exclude_title_words:commas($("#exclude").value),min_pay:Number($("#min_pay").value)||0,
-      max_age_days:Number($("#max_age").value)||30,us_only:$("#us_only").checked,exclude_locations:commas($("#exclude_locations").value)},
+      max_age_days:Number($("#max_age").value)||30,min_score:$("#min_score").value.trim()===""?null:Number($("#min_score").value),us_only:$("#us_only").checked,exclude_locations:commas($("#exclude_locations").value)},
     profile:{name:$("#name").value,headline:$("#headline").value,years_experience:Number($("#years").value)||0,education:$("#education").value,
       location:$("#location").value,work_authorization:$("#work_auth").value,security_clearance:$("#clearance").value,relocation:$("#relocation").value,
       certifications:lines($("#certs").value),strong_skills:lines($("#strong").value),familiar_skills:lines($("#familiar").value),
@@ -210,12 +223,31 @@ $("#delete").onclick=()=>busy($("#delete"),"Deleting",async()=>{
   try{await post("/api/account/delete",{confirm:$("#del-confirm").value});location.href="/login"}
   catch(e){say("#delete-status",e.message,"err")}
 });
+$("#pf-rename").onclick=()=>busy($("#pf-rename"),"Saving",async()=>{
+  try{const d=await post("/api/profiles/rename",{id:window.profileId,name:$("#pf-name").value});
+    window.profileName=d.profile.name;showName();say("#pf-status","Renamed.","ok")}
+  catch(e){say("#pf-status",e.message,"err")}
+});
+$("#pf-delete").onclick=()=>{
+  if(!confirm("Delete the profile "+window.profileName+" with its resume, jobs, scores and tracker? This cannot be undone."))return;
+  busy($("#pf-delete"),"Deleting",async()=>{
+    try{await post("/api/profiles/delete",{id:window.profileId});location.href="/"}
+    catch(e){say("#pf-status",e.message,"err")}
+  });
+};
+function showName(){
+  $("#who").textContent=window.accountEmail+(window.profileMain?"":" \u00b7 "+window.profileName);
+  $("#title").textContent=window.profileMain?"Your profile":"Profile: "+window.profileName;
+  $("#pf-name").value=window.profileName;
+}
 $("#skip").onclick=async()=>{try{await post("/api/profile/skip");location.href="/"}catch(e){say("#save-status",e.message,"err")}};
 
 (async()=>{
   try{
     const d=await api("/api/profile");
-    $("#who").textContent=d.account.email;
+    window.accountEmail=d.account.email;window.profileId=d.account.id;window.profileName=d.account.profile||"Main";window.profileMain=d.account.main!==false;
+    showName();$("#pf-delete").hidden=window.profileMain;
+    $("#min_default").textContent=String((d.defaults||{}).min_score??60);
     showResume(d.resume);fill(d.settings,d.profile||{name:d.account.name});
     window.bestFit=(d.profile&&d.profile.best_fit_notes)||[];
     $("#skip").hidden=d.set_up;

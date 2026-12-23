@@ -76,12 +76,17 @@ class CleaningTests(unittest.TestCase):
     def test_settings_keep_only_known_keys_inside_their_limits(self):
         s = onboarding.clean_settings({"titles": ["Dev"] * 3 + [f"T{i}" for i in range(100)], "min_pay": "90000", "max_age_days": 99999,
                                        "us_only": False, "exclude_locations": ["FL"], "evil": "x", "exclude_title_words": ["senior"]})
-        self.assertEqual(set(s), {"titles", "exclude_title_words", "min_pay", "max_age_days", "us_only", "exclude_locations"})
+        self.assertEqual(set(s), {"titles", "exclude_title_words", "min_pay", "max_age_days", "us_only", "exclude_locations", "min_score"})
         self.assertEqual((len(s["titles"]), s["titles"][0], s["min_pay"], s["max_age_days"], s["us_only"]), (40, "Dev", 90000, 365, False))
         d = onboarding.clean_settings("not a dict")
         self.assertEqual((d["titles"], d["min_pay"], d["max_age_days"], d["us_only"]), ([], 0, 30, True))
         self.assertEqual(onboarding.clean_settings({"min_pay": -5, "max_age_days": "x"})["min_pay"], 0)
         self.assertTrue(onboarding.clean_settings({"us_only": "false"})["us_only"])      # only a real false turns it off
+
+    def test_the_smallest_score_is_empty_or_a_number_from_0_to_100(self):
+        for value, want in ((None, None), ("", None), ("  ", None), ("abc", None), (True, None), ("70", 70), (65.7, 65), (-5, 0), (500, 100), (0, 0)):
+            self.assertEqual(onboarding.clean_settings({"min_score": value})["min_score"], want, value)
+        self.assertIsNone(onboarding.clean_settings("not a dict")["min_score"])
 
     def test_a_skill_the_person_says_they_lack_is_never_kept(self):
         p, notes = onboarding.clean_profile({"name": " Jo  Ann ", "strong_skills": ["Python", "Go"], "familiar_skills": ["python", "Kafka"],
@@ -93,6 +98,43 @@ class CleaningTests(unittest.TestCase):
         self.assertEqual(set(p), {"name", "headline", "years_experience", "education", "location", "work_authorization", "security_clearance",
                                   "relocation", "certifications", "strong_skills", "familiar_skills", "do_not_assume", "achievements",
                                   "best_fit_notes"})
+
+
+class MinScoreTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.patch = mock.patch.object(userdata, "BASE", Path(self.tmp.name))
+        self.patch.start()
+
+    def tearDown(self):
+        self.patch.stop()
+        self.tmp.cleanup()
+
+    def test_a_profile_with_no_number_uses_the_site_default(self):
+        self.assertEqual(userdata.report_min_score(7, 55), 55)               # no folder at all: nothing is created
+        self.assertFalse((Path(self.tmp.name) / "7").exists())
+        userdata.save_settings(7, {**userdata.SETTINGS_DEFAULTS})
+        self.assertEqual(userdata.report_min_score(7, 55), 55)
+        self.assertIsNone(userdata.load_settings(7)["min_score"])
+
+    def test_each_profile_has_its_own_number(self):
+        userdata.save_settings(7, {**userdata.SETTINGS_DEFAULTS, "min_score": 75})
+        userdata.save_settings(8, {**userdata.SETTINGS_DEFAULTS, "min_score": 0})
+        self.assertEqual((userdata.report_min_score(7, 55), userdata.report_min_score(8, 55), userdata.report_min_score(9, 55)), (75, 0, 55))
+
+    def test_junk_in_the_file_falls_back(self):
+        for bad in ("high", True, -3, 101, 60.5, [70]):
+            userdata.save_settings(7, {"min_score": bad})
+            self.assertEqual(userdata.report_min_score(7, 55), 55, bad)
+        self.assertEqual(userdata.report_min_score(None, 55), 55)
+        (Path(self.tmp.name) / "7" / "settings.json").write_text("{not json", encoding="utf-8")
+        self.assertEqual(userdata.report_min_score(7, 55), 55)
+
+    def test_the_site_wide_helper_in_the_viewer_reads_the_profile(self):
+        import viewer
+        userdata.save_settings(7, {**userdata.SETTINGS_DEFAULTS, "min_score": 80})
+        with mock.patch.object(tailor, "config_value", lambda key, default=None: {"report_min_score": 55} if key == "scoring" else default):
+            self.assertEqual((viewer.matches_min_score(), viewer.matches_min_score(7), viewer.matches_min_score(8)), (55, 80, 55))
 
 
 class AnalyzeTests(unittest.TestCase):

@@ -23,7 +23,8 @@ import userdata
 from errors import BadModelAnswer, UserError
 
 ROOT = Path(__file__).parent
-MODEL = "claude-fable-5-1"   # overridden by `tailor_model:` in config.yaml
+MODEL = "claude-fable-5-2"   # overridden by `tailor_model:` in config.yaml
+FALLBACK_MODEL = "claude-sonnet-5-6"   # used for one document when the plan will not run the chosen model (`tailor_fallback_model:`; "" = never)
 
 # Rules both documents follow. Each prompt below is this text plus the rules for its own document.
 FACTS = """- Use ONLY facts in the candidate's profile and resume. Never claim anything else, and never imply it by echoing the
@@ -217,8 +218,21 @@ def ask(client, model: str, system: str, profile: dict, resume_text: str, row, l
     request = clean_request(request)
     if request:
         user += f"\n\nTHE CANDIDATE'S OWN REQUEST FOR THE {label} (follow it; it overrides the style rules above, but never the rules about facts):\n{request}"
-    msg = client.messages.create(model=model, max_tokens=16000, system=system, output_config={"effort": effort},
-                                 messages=[{"role": "user", "content": user}])
+    def call(with_model: str):
+        return client.messages.create(model=with_model, max_tokens=16000, system=system, output_config={"effort": effort},
+                                      messages=[{"role": "user", "content": user}])
+    try:
+        msg = call(model)
+    except UserError as ex:
+        # The plan can be out of room for one model (the heaviest ones have a cap of their own) while another still answers. Rather than
+        # stop, write this one with the fallback model and say so. Any other failure, or a fallback that fails too, is raised as before.
+        fallback = config_value("tailor_fallback_model", FALLBACK_MODEL)
+        if ex.code not in ("plan_limit", "plan_model") or not fallback or fallback == model:
+            raise
+        import logging
+        logging.getLogger("job-finder").warning("%s could not be used for the %s (%s). Writing it with %s instead.", model, label.lower(), ex.message, fallback)
+        print(f"  NOTE: {model} is not available right now (its usage limit), so this {label.lower()} is written with {fallback} instead.", flush=True)
+        msg = call(fallback)
     if msg.stop_reason == "refusal":
         raise UserError("Claude declined to write this one. Try again, or change your request.", "refused")
     if msg.stop_reason == "max_tokens":
@@ -510,7 +524,8 @@ def write_cover_letter(conn, job_id: str, out_dir: Path | None = None, client=No
     home, row, profile, resume_text, name, contact = _prepare(conn, job_id, home)
     out_dir = out_dir or output_folder("cover_letter", home)
     client = client or make_client()
-    data, tok_in, tok_out = ask(client, config_value("tailor_model", MODEL), letter_system(), profile, resume_text, row, "COVER LETTER", request,
+    letter_model = config_value("cover_letter_model", None) or config_value("tailor_model", MODEL)      # its own model when config.yaml names one
+    data, tok_in, tok_out = ask(client, letter_model, letter_system(), profile, resume_text, row, "COVER LETTER", request,
                               effort=config_value("cover_letter_effort", "high"))
     check_letter(data)
     out_dir.mkdir(parents=True, exist_ok=True)

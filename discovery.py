@@ -32,6 +32,7 @@ BOARD_FETCHERS = [   # (system, module, function name): the function is looked u
 ]
 SYSTEMS = [(name, getattr(mod, fn)) for name, mod, fn in BOARD_FETCHERS if name != "smartrecruiters" or sources.SMARTRECRUITERS_ALLOWED]
 LIST_KEYS = tuple(name for name, *_ in BOARD_FETCHERS)   # every platform whose boards can be stored, whether or not it is read right now
+HOSTED_KEYS = ("oraclehcm", "icims")
 COMPANY_SUFFIXES = {"inc", "llc", "ltd", "corp", "corporation", "co", "company", "plc", "the"}
 LOCALE_RE = re.compile(r"^[a-z]{2}(?:-[A-Za-z]{2})?$")
 
@@ -53,6 +54,12 @@ def merge_sources(base: dict, extra: dict) -> dict:
             if str(slug).lower() not in have:
                 out.setdefault(key, []).append(slug)
                 have.add(str(slug).lower())
+    for key in HOSTED_KEYS:      # employers on Oracle Recruiting Cloud and iCIMS (hosted_sites.py): a mapping each, like Workday
+        have_hosted = {(e["host"], e.get("site")) for e in out.get(key, []) or []}
+        for e in (extra or {}).get(key, []) or []:
+            if (e["host"], e.get("site")) not in have_hosted:
+                out.setdefault(key, []).append(e)
+                have_hosted.add((e["host"], e.get("site")))
     have_wd = {(e["host"], e["tenant"], e["site"]) for e in out.get("workday", []) or []}
     for e in (extra or {}).get("workday", []) or []:
         if (e["host"], e["tenant"], e["site"]) not in have_wd:

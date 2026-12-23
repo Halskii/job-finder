@@ -20,6 +20,7 @@ from concurrent.futures import CancelledError, ThreadPoolExecutor, as_completed
 from types import SimpleNamespace
 
 import db
+import experience
 import filters
 import ingest
 import limits
@@ -52,7 +53,7 @@ def allowed_models() -> list[str]:
     """The models a user may choose to score with: `scoring.models` in config.yaml, always with the default model first. With none listed
     there is no choice, and the page shows no model menu."""
     scfg = scoring_config()
-    listed = scfg.get("models") or []
+    listed = [] if scfg.get("keep_other_scores") else (scfg.get("models") or [])      # one model only: see db.settle_model
     out = [scfg["model"]]
     for m in listed if isinstance(listed, list) else []:
         if isinstance(m, str) and MODEL_NAME.fullmatch(m.strip()) and m.strip() not in out:
@@ -189,7 +190,8 @@ def score_one(uid: int, job_id: str, client=None) -> dict:
             return {"scored": False, "reason": ex.message}
         import main
         try:
-            res = scorer.score_job(client, db.active_model(conn), profile, row, settings["min_pay"], main.load_resume(userdata.home(uid)))
+            res = scorer.score_job(client, db.settle_model(conn), experience.attach(profile, userdata.home(uid)), row, settings["min_pay"],
+                                   main.load_resume(userdata.home(uid)))
         except Exception as ex:
             return {"scored": False, "reason": explain(ex)[0]}
         db.save_score(conn, job_id, res["fit_score"], res["verdict"], res)
@@ -227,6 +229,7 @@ def score_batches(conn, rules: Rules, profile: dict, settings: dict, scfg: dict,
         rows = {r["id"]: r for r in conn.execute("SELECT * FROM jobs WHERE id = ANY(?)", (batch,)).fetchall()}
         ok = tok_in = tok_out = 0
         fatal = None
+        limit_said, held = None, set()      # the plan limit: what Claude Code said, and the jobs it stopped (tried again after the reset)
         with ThreadPoolExecutor(max_workers=max(1, int(scfg["workers"]))) as pool:
             futures = {pool.submit(scorer.score_job, client, model, profile, rows[i], settings["min_pay"], resume_text): i
                        for i in batch}
@@ -239,6 +242,9 @@ def score_batches(conn, rules: Rules, profile: dict, settings: dict, scfg: dict,
                 except Exception as ex:
                     message, code = explain(ex)
                     skip.add(job_id)   # not tried again in this run
+                    if code == "plan_limit":
+                        limit_said = limit_said or message
+                        held.add(job_id)
                     if code in FATAL and fatal is None:
                         fatal = message
                         for f in futures:
@@ -249,6 +255,14 @@ def score_batches(conn, rules: Rules, profile: dict, settings: dict, scfg: dict,
                 _save(conn, scored=scored, waiting=max(0, len(todo_ids) - ok))
         if ok:
             db.add_usage(conn, "score", ok, tok_in, tok_out)
+        if fatal and limit_said and scfg.get("wait_for_limit_reset", True):      # wait for the plan limit to reset, then carry on where it stopped
+            import claudecli
+            if claudecli.wait_for_limit(limit_said, lambda text: _save(conn, state="scoring", message=text), limits.paused,
+                                        float(scfg.get("limit_buffer_minutes", 3)), float(scfg.get("limit_retry_minutes", 30))):
+                skip -= held
+                _save(conn, state="scoring", message="")
+                continue
+            return "paused"
         if fatal:
             _save(conn, state="error", message=fatal)
             return "error"
@@ -265,6 +279,7 @@ def run_user(uid: int, client=None) -> dict:
             _save(conn, state="idle", message="Add your job titles and profile first.")
             return status(conn)
         rules, key = Rules(settings), settings_key(settings)
+        db.settle_model(conn)          # with scoring.keep_other_scores: one model, and a job another model scored is not scored again
         row = conn.execute("SELECT settings_key, watermark FROM user_runs WHERE user_id = ?", (conn.user_id,)).fetchone()
         since = row["watermark"] if row and row["settings_key"] == key else None   # a changed search is checked against everything
         _save(conn, state="matching", message="", scored=0)
@@ -273,6 +288,7 @@ def run_user(uid: int, client=None) -> dict:
         _save(conn, matched=conn.execute("SELECT COUNT(*) AS n FROM jobs").fetchone()["n"], state="scoring")
         import main
         resume_text, scfg = main.load_resume(userdata.home(uid)), scoring_config()
+        scoring_profile = experience.attach(profile, userdata.home(uid))      # the profile plus the person's experience sheet, for scoring only
         outcome, skip = "complete", set()
         if pending(conn, rules, skip):
             try:
@@ -280,7 +296,7 @@ def run_user(uid: int, client=None) -> dict:
             except UserError as ex:
                 _save(conn, state="error", message=ex.message)
                 return status(conn)
-            outcome = score_batches(conn, rules, profile, settings, scfg, client, resume_text, only_first=True, skip=skip)   # something to read at once
+            outcome = score_batches(conn, rules, scoring_profile, settings, scfg, client, resume_text, only_first=True, skip=skip)   # something to read at once
             if outcome == "error":
                 return status(conn)
         _save(conn, state="matching", message="")
@@ -293,7 +309,7 @@ def run_user(uid: int, client=None) -> dict:
             except UserError as ex:
                 _save(conn, state="error", message=ex.message)
                 return status(conn)
-            outcome = score_batches(conn, rules, profile, settings, scfg, client, resume_text, first=False, skip=skip)
+            outcome = score_batches(conn, rules, scoring_profile, settings, scfg, client, resume_text, first=False, skip=skip)
         if outcome == "limit":
             waiting = len(pending(conn, rules, skip))
             _save(conn, state="done", message=f"Today's scoring limit is reached. The other {waiting} matches are scored tomorrow.", waiting=waiting)

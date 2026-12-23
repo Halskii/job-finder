@@ -15,9 +15,11 @@ MAX_FAILS = 3   # fetches in a row that found a board gone, before it is dropped
 
 
 def ident(system: str, entry) -> str:
-    """The board's identity: its lowercase name on its site, or host|tenant|site for a Workday site."""
+    """The board's identity: its lowercase name on its site, host|tenant|site for a Workday site, host|site for Oracle, host for iCIMS."""
     if system == "workday":
         return f"{entry['host']}|{entry['tenant']}|{entry['site']}".lower()
+    if isinstance(entry, dict):
+        return "|".join(entry[k] for k in ("host", "site") if entry.get(k)).lower()
     return str(entry).lower()
 
 

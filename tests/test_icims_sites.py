@@ -8,7 +8,8 @@ import sources
 
 PORTALS = {"gdms": "careers-gdms.icims.com", "mercuryinsurance": "careers-mercuryinsurance.icims.com", "amtrust": "careers-amtrustgroup.icims.com",
            "oldnational": "careers-oldnational.icims.com", "primehealthcare": "careers-primehealthcare.icims.com", "cooperhealth": "careers-cooperhealth.icims.com",
-           "commonspirit": "careers-commonspirit.icims.com", "ibex": "uscareers-ibex.icims.com", "canon": "external-canoncareers.icims.com", "urbn": "homeoffice-na-urbn.icims.com"}
+           "commonspirit": "careers-commonspirit.icims.com", "ibex": "uscareers-ibex.icims.com", "canon": "external-canoncareers.icims.com", "urbn": "homeoffice-na-urbn.icims.com",
+           "eastwestbank": "careers-eastwestbank.icims.com", "stifel": "careers-stifel.icims.com", "fulton": "careers-fult.icims.com", "ucbi": "careers-ucbi.icims.com", "wafd": "careers-wafd.icims.com", "msci": "uscareers-msci.icims.com", "uwm": "careers-uwmcareers.icims.com", "libertymutual": "careers-libertymutual.icims.com", "berkley": "careers-berkley.icims.com", "alaskaair": "corporatejobs-alaskaair.icims.com", "envoyair": "us-envoyair.icims.com", "endeavorair": "careers-endeavorair.icims.com", "psaairlines": "careers-psaairlines.icims.com", "jobyaviation": "careers-jobyaviation.icims.com", "peraton": "careers-peraton.icims.com"}
 TODAY = date(2026, 11, 25)
 
 

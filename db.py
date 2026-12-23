@@ -31,6 +31,8 @@ CREATE TABLE IF NOT EXISTS users (
 CREATE UNIQUE INDEX IF NOT EXISTS users_email ON users (lower(email));
 CREATE UNIQUE INDEX IF NOT EXISTS users_google ON users (google_sub) WHERE google_sub IS NOT NULL;
 ALTER TABLE users ADD COLUMN IF NOT EXISTS email_verified BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS owner_id BIGINT REFERENCES users(id) ON DELETE CASCADE;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS profile_name TEXT NOT NULL DEFAULT '';
 CREATE TABLE IF NOT EXISTS sessions (
   token_hash TEXT PRIMARY KEY, user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   created_at DOUBLE PRECISION NOT NULL, expires_at DOUBLE PRECISION NOT NULL
@@ -77,6 +79,11 @@ CREATE TABLE IF NOT EXISTS interview_rounds (
   FOREIGN KEY (user_id, job_id) REFERENCES user_jobs (user_id, job_id) ON DELETE CASCADE
 );
 CREATE TABLE IF NOT EXISTS interview_tips (
+  user_id BIGINT NOT NULL, job_id TEXT NOT NULL, content TEXT NOT NULL, model TEXT, created TEXT,
+  PRIMARY KEY (user_id, job_id),
+  FOREIGN KEY (user_id, job_id) REFERENCES user_jobs (user_id, job_id) ON DELETE CASCADE
+);
+CREATE TABLE IF NOT EXISTS outreach (
   user_id BIGINT NOT NULL, job_id TEXT NOT NULL, content TEXT NOT NULL, model TEXT, created TEXT,
   PRIMARY KEY (user_id, job_id),
   FOREIGN KEY (user_id, job_id) REFERENCES user_jobs (user_id, job_id) ON DELETE CASCADE
@@ -151,7 +158,7 @@ CREATE TRIGGER jobs_update INSTEAD OF UPDATE ON jobs FOR EACH ROW EXECUTE FUNCTI
 """
 
 # Tables a user owns. Each gets a policy that only lets a connection see and write the rows of the user it was opened for.
-PRIVATE_TABLES = ("user_jobs", "job_scores", "interview_rounds", "interview_tips", "usage")
+PRIVATE_TABLES = ("user_jobs", "job_scores", "interview_rounds", "interview_tips", "outreach", "usage")
 _OWN_ROWS = "user_id = nullif(current_setting('app.user_id', true), '')::bigint"
 
 
@@ -160,6 +167,45 @@ def dedupe_key(company: str, title: str) -> str:
     'Software Engineer, I' / 'Software Engineer I' compare equal."""
     norm = lambda t: re.sub(r"[^a-z0-9]+", "", (t or "").lower())
     return f"{norm(company)}|{norm(title)}"
+
+
+_ROMAN = {"i": "1", "ii": "2", "iii": "3", "iv": "4", "v": "5"}
+_COMPANY_NOISE = {"the", "inc", "incorporated", "llc", "ltd", "corp", "corporation", "co", "company", "companies"}
+
+
+def role_key(company: str, title: str) -> str:
+    """One key for "the same role at the same company", looser than dedupe_key: a company often lists one title many times (a requisition per
+    team or per place), and applying to each is applying to the same role over and over. Capitals and punctuation are ignored, so are "Inc",
+    "LLC" and the like, anything in brackets in the title ("(USA) Software Engineer III"), and "III" equals "3"."""
+    words = lambda t: re.findall(r"[a-z0-9]+", (t or "").lower().replace("'", "").replace("\u2019", ""))
+    firm = [w for w in words(company) if w not in _COMPANY_NOISE] or words(company)
+    name = [_ROMAN.get(w, "senior" if w == "sr" else w) for w in words(re.sub(r"\([^)]*\)|\[[^\]]*\]", " ", title or ""))] or words(title)
+    return f"{''.join(firm)}|{''.join(name)}"
+
+
+def one_per_role_on() -> bool:
+    """`one_application_per_role` in config.yaml (on unless it says false)."""
+    import tailor
+    return bool(tailor.config_value("one_application_per_role", True))
+
+
+def applied_roles(conn) -> set:
+    """The roles (see role_key) this user has already applied to: everything in the tracker, whatever became of it."""
+    return {role_key(r["company"], r["title"]) for r in conn.execute("SELECT company, title FROM jobs WHERE applied_at IS NOT NULL").fetchall()}
+
+
+def one_per_role(conn, rows: list) -> list:
+    """`rows` (best first) without the repeats: a job whose role is already in the tracker is dropped, and of several openings for one role only
+    the first (the best scored) is kept. Unchanged when one_application_per_role is off."""
+    if not one_per_role_on():
+        return list(rows)
+    seen, out = applied_roles(conn), []
+    for r in rows:
+        key = role_key(r["company"], r["title"])
+        if key not in seen:
+            seen.add(key)
+            out.append(r)
+    return out
 
 
 class Row(dict):
@@ -246,6 +292,8 @@ def user_id_for(conn_or_raw, who) -> int:
     raw = getattr(conn_or_raw, "raw", conn_or_raw)
     if isinstance(who, int):
         return who
+    if isinstance(who, str) and who.strip().isdecimal():      # an id given as text (JOBFINDER_USER=7); an email always has an @
+        return int(who)
     row = raw.execute("SELECT id FROM users WHERE lower(email) = lower(%s)", (who,)).fetchone()
     if row is None:
         row = raw.execute("INSERT INTO users (email) VALUES (%s) ON CONFLICT (lower(email)) DO UPDATE SET email = users.email"
@@ -399,6 +447,30 @@ def set_active_model(conn, model: str) -> None:
     conn.commit()
 
 
+def settle_model(conn) -> str:
+    """With `scoring: keep_other_scores: true` in config.yaml there is ONE scoring model (scoring.model), and a job is scored once: a job
+    that any model has scored keeps that score and is never sent to the model again. This makes it so before scoring starts: the user is
+    put on the configured model, that model's own scores are shown where it has them, and a job showing no score that another model did
+    score shows that model's (its latest). Scores already on show are left as they are. Returns the model in use.
+    Without the setting nothing changes: each model's scores are kept apart, as before."""
+    import pipeline
+    scfg = pipeline.scoring_config()
+    if not scfg.get("keep_other_scores"):
+        return active_model(conn)
+    model = scfg["model"]
+    if active_model(conn) != model:
+        keep_shown_scores(conn)          # nothing on show is lost: each score is filed under the model that gave it
+        conn.execute("INSERT INTO user_runs (user_id, model, updated) VALUES (?, ?, ?)"
+                     " ON CONFLICT (user_id) DO UPDATE SET model = excluded.model", (conn.user_id, model, time.time()))
+        conn.execute("UPDATE user_jobs SET score = s.score, verdict = s.verdict, analysis = s.analysis FROM job_scores s"
+                     " WHERE s.user_id = user_jobs.user_id AND s.job_id = user_jobs.job_id AND s.model = ? AND s.score IS NOT NULL", (model,))
+    conn.execute("UPDATE user_jobs SET score = s.score, verdict = s.verdict, analysis = s.analysis FROM job_scores s"
+                 " WHERE s.user_id = user_jobs.user_id AND s.job_id = user_jobs.job_id AND user_jobs.score IS NULL AND s.score IS NOT NULL"
+                 " AND s.scored_at = (SELECT MAX(x.scored_at) FROM job_scores x WHERE x.user_id = s.user_id AND x.job_id = s.job_id AND x.score IS NOT NULL)")
+    conn.commit()
+    return model
+
+
 def model_counts(conn) -> dict:
     """{model: how many of this user's jobs it has scored}, for the model they are looking at as well as the others."""
     counts = {r["model"]: r["n"] for r in conn.execute("SELECT model, COUNT(*) AS n FROM job_scores WHERE score IS NOT NULL GROUP BY model").fetchall()}
@@ -414,6 +486,24 @@ def top(conn, n: int, min_score: int):
     return conn.execute(
         "SELECT * FROM jobs WHERE score IS NOT NULL AND score>=? AND status IN ('new','saved') AND closed_at IS NULL"
         " ORDER BY score DESC, quick_score DESC NULLS LAST LIMIT ?", (min_score, n)
+    ).fetchall()
+
+
+JOB_COLUMNS = ("id", "source", "company", "title", "location", "url", "posted", "pay_min", "pay_max", "pay_unit", "description", "formatted",
+               "dedupe_key", "quick_score", "status", "first_seen", "notes", "applied_at", "closed_at", "checked_at")      # the jobs view, without the score
+
+
+def top_for_model(conn, n: int, min_score: int, model: str | None = None):
+    """`top`, but ranked by the scores one particular model gave, whichever model the person is looking at in the app. Each row carries that
+    model's score, verdict and analysis. With no model, or the one they are looking at, this is `top`."""
+    if not model or model == active_model(conn):
+        return top(conn, n, min_score)
+    cols = ", ".join(f"j.{c}" for c in JOB_COLUMNS)
+    return conn.execute(
+        f"SELECT {cols}, s.score AS score, s.verdict AS verdict, s.analysis AS analysis FROM jobs j"
+        " JOIN job_scores s ON s.job_id = j.id AND s.user_id = ? AND s.model = ?"
+        " WHERE s.score IS NOT NULL AND s.score >= ? AND j.status IN ('new','saved') AND j.closed_at IS NULL"
+        " ORDER BY s.score DESC, j.quick_score DESC NULLS LAST LIMIT ?", (conn.user_id, model, min_score, n)
     ).fetchall()
 
 

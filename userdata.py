@@ -58,7 +58,8 @@ def adopt_project_files(user_id: int, source: Path | None = None) -> list[str]:
 
 MAX_RESUME_CHARS = 30_000
 MAX_PDF_PAGES = 12
-SETTINGS_DEFAULTS = {"titles": [], "exclude_title_words": [], "min_pay": 0, "max_age_days": 30, "us_only": True, "exclude_locations": []}
+SETTINGS_DEFAULTS = {"titles": [], "exclude_title_words": [], "min_pay": 0, "max_age_days": 30, "us_only": True, "exclude_locations": [],
+                     "min_score": None}   # None: show jobs scoring at least the site's `report_min_score` (config.yaml)
 
 
 def load_settings(user_id: int) -> dict:
@@ -70,6 +71,18 @@ def load_settings(user_id: int) -> dict:
 
 def save_settings(user_id: int, settings: dict) -> None:
     (home(user_id) / "settings.json").write_text(json.dumps(settings, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+
+
+def report_min_score(user_id, default: int = 60) -> int:
+    """The lowest score the report and the Matches list show for this person (each search profile has its own): the number they set on
+    the profile page, or `default` (the site's `report_min_score`) if they have not. Reads the file without making the folder."""
+    try:
+        saved = json.loads((BASE / str(int(user_id)) / "settings.json").read_text(encoding="utf-8")).get("min_score")
+    except (OSError, ValueError, TypeError, AttributeError):
+        saved = None
+    if isinstance(saved, int) and not isinstance(saved, bool) and 0 <= saved <= 100:
+        return saved
+    return int(default)
 
 
 def load_profile(user_id: int) -> dict | None:

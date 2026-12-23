@@ -12,6 +12,13 @@ and a job posting. Rules:
   does NOT have. Never credit the candidate with it.
 - Treat the profile and resume as an UNORDERED set of facts. Position, section order, line length, and bullet order carry no
   meaning: a skill or achievement mentioned anywhere counts exactly as much as one mentioned first. Consider the whole text.
+- When the profile has an "experience_sheet", it is the candidate's own item-by-item answers and it is the final word, above the
+  resume and the rest of the profile. "years_used_at_work" gives the exact years for each item: do not round up, and less than a
+  posting requires is a gap. "no_experience" items are NOT had, even where the resume or profile seems to suggest them.
+  "some_exposure_only" means coursework, personal projects or brief use: it does not meet a requirement for professional or
+  production experience, but it is not nothing. "requirements" are their answers to what postings commonly ask (clearance, degree,
+  certifications, travel, on-call, where they will work): use them whenever the posting asks. An item that is not on the sheet
+  falls under the first rule.
 - Compare against the posting's REQUIRED qualifications first, preferred second.
 - Be calibrated. 85+ means they clearly meet nearly all required items; 60-84 is a reasonable stretch; below 40 is a poor fit.
 - Flag dealbreakers: requires a currently held clearance, requires 5+ years, a required primary language the candidate lacks

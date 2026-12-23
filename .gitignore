@@ -30,3 +30,11 @@ applicant.yaml
 apply_state.json
 apply.stop
 glassdoor_cache.json
+apply_usage.jsonl
+morning_review.json
+morning_review.md
+simplify_tracked_jobs.csv
+apply_limit.log
+email_scan_state.json
+apply_web.log
+emails_web.log

@@ -1,0 +1,52 @@
+# Workday career sites for banks, finance, insurance, aerospace and defense employers (research agents' robots.txt notes: open or partly; three spot-checked by hand).
+# Run: python main.py workday-add --file forbes2_workday.txt
+# A wrong tenant or site name only produces an error line for that site on a fetch; it does not stop the others.
+Western Alliance Bancorporation | https://westernalliancebank.wd5.myworkdayjobs.com/WAB
+Mizuho Americas | https://mizuho.wd1.myworkdayjobs.com/mizuhoamericas
+CIBC Bank USA | https://cibc.wd3.myworkdayjobs.com/search
+Wintrust Financial | https://wintrust.wd1.myworkdayjobs.com/Search
+UMB Financial | https://umb.wd1.myworkdayjobs.com/UMBExternal
+Columbia Bank | https://columbiabank.wd108.myworkdayjobs.com/Columbia
+Associated Banc-Corp | https://associatedbank.wd1.myworkdayjobs.com/en-US/external_careers
+FNB Corporation | https://fnbcorp.wd501.myworkdayjobs.com/FNBCORP
+First National Bank of Omaha | https://firstnational.wd12.myworkdayjobs.com/fnbocareers
+Texas Capital Bank | https://texascapitalbank.wd12.myworkdayjobs.com/Careers
+Axos Financial | https://axos.wd5.myworkdayjobs.com/Axos
+Ameris Bancorp | https://amerisbank.wd108.myworkdayjobs.com/Ameris_Bank_Careers
+Customers Bank | https://customersbank.wd1.myworkdayjobs.com/customersbankcareers
+First Interstate BancSystem | https://fib.wd1.myworkdayjobs.com/FIBCareers
+Simmons Bank | https://simmonsbank.wd5.myworkdayjobs.com/SimmonsCareers
+WSFS Bank | https://wsfsbank.wd1.myworkdayjobs.com/wsfscareers
+First Financial Bank | https://ffin.wd1.myworkdayjobs.com/First_Financial_Bank
+State Employees' Credit Union | https://ncsecu.wd1.myworkdayjobs.com/SECU
+LendingClub | https://happen.wd1.myworkdayjobs.com/External
+Capital Group | https://capgroup.wd1.myworkdayjobs.com/capitalgroupcareers
+MFS Investment Management | https://mfs.wd1.myworkdayjobs.com/MFS-Careers
+Neuberger Berman | https://nb.wd1.myworkdayjobs.com/nbcareers
+Wellington Management | https://wellington.wd5.myworkdayjobs.com/External
+Dimensional Fund Advisors | https://dimensional.wd5.myworkdayjobs.com/DFA_Careers
+CME Group | https://cmegroup.wd1.myworkdayjobs.com/en-US/cme_careers
+Nasdaq | https://nasdaq.wd1.myworkdayjobs.com/Global_External_Site
+Morningstar | https://morningstar.wd5.myworkdayjobs.com/morningstar
+Navient | https://navient.wd1.myworkdayjobs.com/Navient_Jobs
+Sallie Mae | https://sallie-mae.wd5.myworkdayjobs.com/Careers
+The Hartford | https://thehartford.wd5.myworkdayjobs.com/Careers_External
+Guardian Life | https://guardianlife.wd5.myworkdayjobs.com/Guardian-Life-Careers
+Voya Financial | https://godirect.wd5.myworkdayjobs.com/voya_jobs
+Corebridge Financial | https://corebridgefinancial.wd1.myworkdayjobs.com/CorebridgeFinancial
+Unum | https://unum.wd1.myworkdayjobs.com/External
+American Family Insurance | https://amfam.wd1.myworkdayjobs.com/Careers
+Markel | https://markelcorp.wd5.myworkdayjobs.com/GlobalCareers
+CNA Financial | https://cna.wd1.myworkdayjobs.com/CNA_Careers
+Genworth | https://gnw.wd1.myworkdayjobs.com/GNW
+Globe Life | https://globelife.wd5.myworkdayjobs.com/Globe-Life-Careers
+Kemper | https://kemper.wd5.myworkdayjobs.com/Kemper_Careers
+Hexcel | https://hexcel.wd5.myworkdayjobs.com/HexcelCareers
+Moog | https://moog.wd5.myworkdayjobs.com/MOOG_External_Career_Site
+Woodward | https://woodward.wd5.myworkdayjobs.com/woodward
+Curtiss-Wright | https://curtisswright.wd1.myworkdayjobs.com/CW_External_Career_Site
+Sierra Nevada Corporation | https://snc.wd1.myworkdayjobs.com/SNC_External_Career_Site
+Firefly Aerospace | https://fireflyspace.wd115.myworkdayjobs.com/Firefly
+Wisk Aero | https://wisk.wd108.myworkdayjobs.com/Wisk_Careers
+AeroVironment | https://avav.wd1.myworkdayjobs.com/AVAV
+Boston Dynamics | https://bostondynamics.wd1.myworkdayjobs.com/Boston_Dynamics

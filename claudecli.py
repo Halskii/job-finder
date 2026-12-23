@@ -30,6 +30,8 @@ import shutil
 import subprocess
 import tempfile
 import threading
+import time
+from datetime import datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -101,7 +103,12 @@ def system_file(text: str) -> Path:
     if not path.exists():
         fresh = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
         fresh.write_bytes(text.encode("utf-8"))      # bytes, so no line ending is rewritten on Windows
-        os.replace(fresh, path)       # whole or not at all: another thread never reads half a prompt
+        try:
+            os.replace(fresh, path)       # whole or not at all: another thread never reads half a prompt
+        except PermissionError:           # Windows: another thread put the same prompt there first and it is being read
+            fresh.unlink(missing_ok=True)
+            if not path.exists():
+                raise
     return path
 
 
@@ -270,3 +277,67 @@ class Client:
             raise UserError(f"Claude Code is signed in with `{method}`, not a Claude plan, so its requests would be billed per token. "
                             f"Run `claude auth login` and sign in with the account that has the plan.", "plan_login")
         return info
+
+
+# ---------------------------------------------------------------- waiting for the plan limit to reset
+
+MONTHS = {m: i + 1 for i, m in enumerate("jan feb mar apr may jun jul aug sep oct nov dec".split())}
+RESET_AT = re.compile(r"resets?(?:\s+at)?\s*:?\s*(?:(?:on\s+)?(?:(?:mon|tue|wed|thu|fri|sat|sun)[a-z]*,?\s+)?([a-z]{3})[a-z]*\.?\s+(\d{1,2})(?:st|nd|rd|th)?,?\s*(?:at\s+)?)?"
+                      r"(\d{1,2})(?::(\d{2}))?\s*([ap])\.?m?\b", re.I)
+RESET_IN = re.compile(r"(?:resets?|try again|available)\s+in\s+(?:(\d+)\s*(?:h|hr|hrs|hours?))?\s*(?:and\s+)?(?:(\d+)\s*(?:m|min|mins|minutes?))?", re.I)
+
+
+def limit_reset_time(text: str, now: datetime | None = None) -> datetime | None:
+    """When the plan limit resets, read from what Claude Code said, in this computer's local time; None when it does not say. It understands
+    "limit reached|1765000000" (a Unix time), "resets 3pm", "will reset at 9:30 PM (America/Chicago)", "resets Dec 8, 9am" and "resets in 2 hours
+    14 minutes". A time with no date means the next time the clock shows it."""
+    now = now or datetime.now()
+    text = str(text or "")
+    stamp = re.search(r"\|\s*(\d{10})(\d{3})?\b", text)
+    if stamp:
+        return datetime.fromtimestamp(int(stamp.group(1)))
+    at = RESET_AT.search(text)
+    if at:
+        month, day, hour, minute, half = at.groups()
+        hour = int(hour) % 12 + (12 if half.lower() == "p" else 0)
+        try:
+            if month and month.lower() in MONTHS:
+                when = datetime(now.year, MONTHS[month.lower()], int(day), hour, int(minute or 0))
+                return when if when > now - timedelta(days=1) else when.replace(year=now.year + 1)
+            when = now.replace(hour=hour, minute=int(minute or 0), second=0, microsecond=0)
+            return when if when > now else when + timedelta(days=1)
+        except ValueError:
+            return None
+    ahead = RESET_IN.search(text)
+    if ahead and (ahead.group(1) or ahead.group(2)):
+        return now + timedelta(hours=int(ahead.group(1) or 0), minutes=int(ahead.group(2) or 0))
+    return None
+
+
+def clock(when: datetime, now: datetime | None = None) -> str:
+    now = now or datetime.now()
+    hour = when.strftime("%I:%M %p").lstrip("0")
+    return hour if when.date() == now.date() else f"{hour} on {when.strftime('%A, %b')} {when.day}"
+
+
+def wait_for_limit(message: str, say, should_stop=None, buffer_minutes: float = 3, retry_minutes: float = 30) -> bool:
+    """The plan's usage limit is reached (`message` is what Claude Code said): wait until it resets, then return True so the caller carries
+    on. False when `should_stop()` became true during the wait. When the message gives no time, the wait is `retry_minutes`, after which
+    the caller tries again and comes back here if the limit still holds. The exact words are added to apply_limit.log."""
+    try:
+        with open(Path(__file__).parent / "apply_limit.log", "a", encoding="utf-8") as f:
+            f.write(f"{datetime.now():%Y-%m-%d %H:%M} {message}\n")
+    except OSError:
+        pass
+    when = limit_reset_time(message)
+    if when:
+        when += timedelta(minutes=buffer_minutes)
+        say(f"Paused: your Claude plan's usage limit is reached. Continuing by itself at {clock(when)}.")
+    else:
+        when = datetime.now() + timedelta(minutes=retry_minutes)
+        say(f"Paused: your Claude plan's usage limit is reached, and Claude Code did not say when it resets. Trying again at {clock(when)}.")
+    while datetime.now() < when:
+        if should_stop and should_stop():
+            return False
+        time.sleep(2)
+    return True

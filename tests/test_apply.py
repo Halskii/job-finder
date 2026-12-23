@@ -1,4 +1,5 @@
 import json
+import time
 import types
 import yaml
 import tempfile
@@ -174,7 +175,7 @@ class ApplierTests(unittest.TestCase):
         phases = []
         ap.phase = lambda phase, **f: phases.append(phase)
         self.go(ap)
-        self.assertEqual(phases[:2], ["preparing", "waiting"])
+        self.assertEqual(phases[:5], ["starting", "waiting", "checking", "preparing", "filling"])          # the page never says "waiting" once the job has started
         self.assertEqual(self.session.sent[0].count("STEP 1 OF 2"), 1)
 
     def test_no_database_transaction_is_left_open_while_the_agent_waits_on_you_or_chrome(self):
@@ -275,6 +276,17 @@ class ApplierTests(unittest.TestCase):
         self.go(ap)
         self.assertEqual(len(self.session.sent), 1)
         self.assertEqual(ap.state[JOB["id"]]["outcome"], "passed")
+
+    def test_a_form_asking_a_question_on_the_skip_list_is_skipped_not_flagged(self):
+        ap = self.make(FakeSession([OPEN, {"status": "skip", "reason": "it asks for a rationale for the high school performance selections"}]))
+        self.go(ap)
+        self.assertEqual((self.tracker.applied, self.tracker.flagged), ([], []))
+        self.assertEqual(ap.state[JOB["id"]]["outcome"], "passed")
+        self.assertIn("high school", ap.state[JOB["id"]]["note"])
+        self.assertEqual(ap.counts["passed"], 1)
+        self.assertTrue(self.session.closed)
+        self.assertIn("skip", A.FILL_STATES)
+        self.assertIn("passed", A.LOCKED)                            # a later run does not open it again
 
     def test_nothing_is_made_for_a_posting_that_is_dead_or_blocked(self):
         for first, check in (({"status": "closed", "reason": "filled"}, "gone"), ({"status": "needs_verification", "reason": "CAPTCHA"}, "flagged"),
@@ -387,6 +399,31 @@ class ApplierTests(unittest.TestCase):
         self.go(ap)
         self.assertEqual(self.tracker.applied, [])
         self.assertEqual(len(self.tracker.flagged), 1)
+
+    def test_a_slow_rating_lookup_is_dropped_when_the_job_starts_and_never_delays_it(self):
+        ap = self.manual(self.make(FakeSession([OPEN, READY, {"state": "submitted", "evidence": "ok"}]), keys=["g"]))
+        seen = {}
+
+        def slow(job, should_stop=None):
+            end = time.time() + 30
+            while time.time() < end and not should_stop():
+                time.sleep(0.02)
+            seen["stopped"] = should_stop()
+            return {"found": False, "why": "still looking"}
+        ap.rating_fn = slow
+        t0 = time.time()
+        self.go(ap)
+        self.assertLess(time.time() - t0, 5)                       # not the 30 seconds the lookup wanted
+        self.assertTrue(seen["stopped"])
+        self.assertEqual(len(self.tracker.applied), 1)
+
+    def test_on_autopilot_the_lookup_gets_a_few_seconds_and_no_more(self):
+        ap = self.make(FakeSession([OPEN, READY, {"state": "submitted", "evidence": "ok"}]))
+        ap.settings["glassdoor_wait_seconds"] = 0.3
+        ap.rating_fn = lambda job, should_stop=None: ([time.sleep(0.02) for _ in range(500) if not should_stop()], {"found": True, "rating": 1.0})[1]
+        t0 = time.time()
+        self.go(ap)
+        self.assertLess(time.time() - t0, 5)
 
     def test_a_failing_rating_lookup_never_stops_the_application(self):
         ap = self.make(FakeSession([OPEN, READY, {"state": "submitted", "evidence": "ok"}]))
@@ -543,7 +580,70 @@ class RetitleTests(unittest.TestCase):
             db.set_status_exact, main.log = old_set, old_log
 
 
+class ReportModelTests(unittest.TestCase):
+    KNOWN = {"claude-sonnet-5-5": 900, "claude-opus-5-5": 120, "claude-haiku-5-5": 0}
+
+    def test_a_short_name_picks_the_model_and_nothing_means_the_one_shown_in_the_app(self):
+        self.assertEqual(A.pick_model("", self.KNOWN, "claude-sonnet-5-5"), "claude-sonnet-5-5")
+        self.assertEqual(A.pick_model(None, self.KNOWN, "claude-sonnet-5-5"), "claude-sonnet-5-5")
+        self.assertEqual(A.pick_model("opus", self.KNOWN, "claude-sonnet-5-5"), "claude-opus-5-5")
+        self.assertEqual(A.pick_model("Claude-Opus-5-5", self.KNOWN, "claude-sonnet-5-5"), "claude-opus-5-5")
+
+    def test_a_name_that_fits_none_or_several_or_a_model_with_no_scores_is_explained(self):
+        for wanted, words in (("gpt", "No scoring model matches"), ("claude", "More than one"), ("haiku", "has not scored any")):
+            with self.assertRaises(UserError) as cm:
+                A.pick_model(wanted, self.KNOWN, "claude-sonnet-5-5")
+            self.assertIn(words, cm.exception.message)
+            self.assertIn("claude-opus-5-5 (120 jobs scored)", cm.exception.message)
+
+    def test_the_other_models_report_is_read_from_its_own_scores(self):
+        import db
+        asked = []
+
+        class Conn:
+            user_id = 7
+
+            def execute(self, sql, args=()):
+                asked.append((sql, args))
+                row = {"model": "claude-sonnet-5-5"}
+                return types.SimpleNamespace(fetchone=lambda: row, fetchall=lambda: [{"id": "x", "score": 91}])
+        rows = db.top_for_model(Conn(), 50, 60, "claude-opus-5-5")
+        sql, args = asked[-1]
+        self.assertEqual(rows, [{"id": "x", "score": 91}])
+        self.assertIn("JOIN job_scores s", sql)
+        self.assertIn("s.score AS score", sql)
+        self.assertIn("j.status IN ('new','saved') AND j.closed_at IS NULL", sql)          # the same jobs the report shows, only ranked by another model
+        self.assertEqual(args, (7, "claude-opus-5-5", 60, 50))
+        asked.clear()
+        db.top_for_model(Conn(), 50, 60, "claude-sonnet-5-5")                              # the model shown in the app: the ordinary report
+        self.assertNotIn("job_scores", asked[-1][0])
+        asked.clear()
+        db.top_for_model(Conn(), 50, 60, None)
+        self.assertNotIn("job_scores", asked[-1][0])
+
+
 class HelperTests(unittest.TestCase):
+    def test_an_avoided_company_matches_whole_words_only(self):
+        applicant = {"avoid": {"companies": ["Meta", "General Motors", "SpaceX"]}}
+        row = lambda company: {"id": "x", "company": company, "location": "Austin, TX", "status": "new"}
+        for company in ("Meta", "Meta Platforms, Inc.", "General Motors", "SpaceX", "spacex"):
+            self.assertIn("avoided company", A.left_out_reason(row(company), {}, applicant) or "", company)
+        for company in ("Metabase", "Metadata Corp", "Gem Motors"):
+            self.assertIsNone(A.left_out_reason(row(company), {}, applicant), company)
+
+    def test_the_workday_password_goes_only_into_workday_tasks_and_not_into_the_general_data(self):
+        applicant = {"contact": {"email": "a@b.c"}, "accounts": {"workday_password": "pw-Secret-1"}}
+        files = {"resume": "r.pdf"}
+        wd = A.job_prompt({"id": "wd:acme:R1", "company": "Acme", "title": "T", "location": "", "url": "https://acme.wd1.myworkdayjobs.com/x/job/R1"}, applicant, files)
+        self.assertEqual(wd.count("pw-Secret-1"), 1)                  # once, in the WORKDAY ACCOUNT block, not again in the dumped data
+        self.assertIn("WORKDAY ACCOUNT", wd)
+        self.assertNotIn("accounts:", wd)
+        other = A.job_prompt({"id": "gh:x:1", "company": "X", "title": "T", "location": "", "url": "https://boards.greenhouse.io/x/jobs/1"}, applicant, files)
+        self.assertNotIn("pw-Secret-1", other)
+        none = A.job_prompt({"id": "wd:acme:R1", "company": "Acme", "title": "T", "location": "", "url": "https://acme.wd1.myworkdayjobs.com/x/job/R1"},
+                            {"contact": {"email": "a@b.c"}}, files)
+        self.assertNotIn("WORKDAY ACCOUNT", none)
+
     def test_extract_json_tolerates_fences_and_text(self):
         self.assertEqual(A.extract_json('Sure.\n```json\n{"a": {"b": "}"}}\n```'), {"a": {"b": "}"}})
         with self.assertRaises(ValueError):

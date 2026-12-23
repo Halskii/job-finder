@@ -124,6 +124,22 @@ SITES: dict[str, Site] = {
     "commonspirit": _icims("CommonSpirit Health", "careers-commonspirit.icims.com"),
     "ibex": _icims("IBEX Global", "uscareers-ibex.icims.com"),
     "canon": _icims("Canon U.S.A.", "external-canoncareers.icims.com"),
+    # Banks, finance, insurance, airlines and defense (December 2026): robots.txt and sitemap.xml read for each.
+    "eastwestbank": _icims("East West Bank", "careers-eastwestbank.icims.com"),
+    "stifel": _icims("Stifel", "careers-stifel.icims.com"),
+    "fulton": _icims("Fulton Financial", "careers-fult.icims.com"),
+    "ucbi": _icims("United Community Bank", "careers-ucbi.icims.com"),
+    "wafd": _icims("WaFd Bank", "careers-wafd.icims.com"),
+    "msci": _icims("MSCI", "uscareers-msci.icims.com"),
+    "uwm": _icims("UWM Holdings", "careers-uwmcareers.icims.com"),
+    "libertymutual": _icims("Liberty Mutual", "careers-libertymutual.icims.com"),
+    "berkley": _icims("W. R. Berkley", "careers-berkley.icims.com"),
+    "alaskaair": _icims("Alaska Airlines", "corporatejobs-alaskaair.icims.com"),   # Hawaiian Airlines posts here as well
+    "envoyair": _icims("Envoy Air", "us-envoyair.icims.com"),
+    "endeavorair": _icims("Endeavor Air", "careers-endeavorair.icims.com"),
+    "psaairlines": _icims("PSA Airlines", "careers-psaairlines.icims.com"),
+    "jobyaviation": _icims("Joby Aviation", "careers-jobyaviation.icims.com"),
+    "peraton": _icims("Peraton", "careers-peraton.icims.com"),
 }
 
 
@@ -391,10 +407,10 @@ def read_publix(site: Site, page: str) -> dict:
 READ_PAGE = {"jsonld": read_jsonld, "publix": read_publix}
 
 
-def fill_sitemap_detail(job: Job) -> None:
+def fill_sitemap_detail(job: Job, site: Site | None = None) -> None:
     """The whole posting from its page: the real title, the text, the posting date, the places and any pay it states. A redirect is
     never followed (Gap sends a closed job to a page robots.txt blocks), so it means the posting is gone; the web app tries a few times."""
-    site = SITES[job.source]
+    site = site or SITES[job.source]
     r = sources._session().get(str(job.detail.get("api") or job.url), timeout=sources.TIMEOUT, allow_redirects=site.follow)
     if 300 <= r.status_code < 400:
         raise ValueError("job page moved or closed")

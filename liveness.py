@@ -41,7 +41,7 @@ import sources
 from errors import log
 
 OPEN, CLOSED, UNKNOWN = "open", "closed", "unknown"
-CHECKABLE = set(reformat.BOARDS) | {"wd", "rp", "wk", "bb"}   # the id prefixes (see reformat.py) of the sources that can be asked
+CHECKABLE = set(reformat.BOARDS) | {"wd", "rp", "wk", "bb", "oh"}   # the id prefixes (see reformat.py) of the sources that can be asked
 RECHECK_AFTER = 20 * 3600     # a posting asked about more recently than this is not asked about again
 BLOCKED_AFTER = 6             # a Workday site with this many jobs all answering 403 is refusing us, not closed: nothing is marked there
 DELAY = 0.4                   # seconds between requests (the same politeness as a fetch)
@@ -350,10 +350,11 @@ def summary(conn, min_score: int, now: float | None = None) -> dict:
     return {"closed": closed, "due": len(due_rows(conn, min_score, now=now)), "last": last}
 
 
-def sweep_everyone(min_score: int, delay: float = DELAY, workers: int = 32) -> dict:
+def sweep_everyone(min_score: int, delay: float = DELAY, workers: int = 32, stop=None, progress=None) -> dict:
     """After a fetch: ask about the jobs of every user (a posting shared by several is asked about once). Returns the total counts. A
     problem with one user's jobs is logged and does not stop the rest."""
     import pipeline
+    import userdata
     anon = pipeline._connect(False)
     try:
         ids = [r["id"] for r in anon.execute("SELECT id FROM users").fetchall()]
@@ -363,7 +364,10 @@ def sweep_everyone(min_score: int, delay: float = DELAY, workers: int = 32) -> d
     for uid in ids:
         conn = pipeline._connect(uid)
         try:
-            for state, n in sweep(conn, due_rows(conn, min_score), delay=delay, workers=workers).items():
+            if stop is not None and stop.is_set():
+                break
+            own = userdata.report_min_score(uid, min_score)      # each search profile has its own smallest score
+            for state, n in sweep(conn, due_rows(conn, own), delay=delay, workers=workers, stop=stop, progress=progress).items():
                 total[state] += n
         except Exception:
             log.exception("Could not check which of user %s's postings are still open", uid)

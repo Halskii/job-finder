@@ -15,14 +15,14 @@ import tailor
 from errors import BadModelAnswer, UserError
 
 DEFAULTS = {
-    "per_user_per_day": {"tailor": 6, "letter": 6, "tips": 12, "analyze": 6, "skills": 40, "roledesc": 12, "addjob": 40},           # scoring has its own: scoring.max_per_user_per_day
-    "all_users_per_day": {"score": 4000, "tailor": 100, "letter": 100, "tips": 300, "analyze": 100, "skills": 1000, "roledesc": 300, "addjob": 400},
+    "per_user_per_day": {"tailor": 6, "letter": 6, "tips": 12, "analyze": 6, "skills": 40, "roledesc": 12, "addjob": 40, "outreach": 40},           # scoring has its own: scoring.max_per_user_per_day
+    "all_users_per_day": {"score": 4000, "tailor": 100, "letter": 100, "tips": 300, "analyze": 100, "skills": 1000, "roledesc": 300, "addjob": 400, "outreach": 1000},
     "paused": False,
     "unlimited": False,
 }
 UNLIMITED = 10 ** 9      # what "how many are left" is when there is no cap
 WHAT = {"score": "job scorings", "tailor": "tailored resumes", "letter": "cover letters", "tips": "interview prep write-ups",
-        "analyze": "resume readings", "skills": "skill lists", "roledesc": "role descriptions", "addjob": "pasted jobs read"}
+        "analyze": "resume readings", "skills": "skill lists", "roledesc": "role descriptions", "addjob": "pasted jobs read", "outreach": "who-to-message write-ups"}
 PAUSED = "The paid features are paused for a short while. Everything else still works. Try again later."
 
 

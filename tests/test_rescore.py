@@ -411,6 +411,8 @@ class Caching(RescoreBase):
     def test_reading_the_cache_is_cheaper_by_model(self):
         self.assertEqual(rescore.cache_read_multiplier("claude-opus-5-5"), 0.05)
         self.assertEqual(rescore.cache_read_multiplier("claude-sonnet-5-5"), 0.05)
+        self.assertEqual(rescore.cache_read_multiplier("claude-opus-5-6"), 0.05)
+        self.assertEqual(rescore.cache_read_multiplier("claude-sonnet-5-6"), 0.05)
         self.assertEqual(rescore.cache_read_multiplier("claude-fable-5-2"), 0.025)
         self.assertEqual(rescore.cache_read_multiplier("claude-haiku-5-5"), 0.1)
 

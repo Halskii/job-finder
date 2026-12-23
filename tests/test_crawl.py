@@ -6,6 +6,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
+import requests
+
 import crawl
 from tests import pgtest
 import sources
@@ -45,6 +47,8 @@ class CandidateTests(unittest.TestCase):
         e = crawl.candidate_from_url("workday", "https://vanguard.wd5.myworkdayjobs.com/en-US/vanguard_external/job/x_R1")
         self.assertEqual((e["host"], e["tenant"], e["site"]), ("vanguard.wd5.myworkdayjobs.com", "vanguard", "vanguard_external"))
         self.assertIsNone(crawl.candidate_from_url("workday", "https://myworkdayjobs.com/"))
+        self.assertIsNone(crawl.candidate_from_url("workday", "https://acme.wd1.myworkdayjobs.com/robots.txt"))
+        self.assertEqual(crawl.candidate_from_url("workday", "https://acme.wd1.myworkdayjobs.com/Careers")["site"], "Careers")
 
 
 class IndexTests(unittest.TestCase):
@@ -132,6 +136,14 @@ class ValidateTests(unittest.TestCase):
         results = {"match": (5, 2), "nomatch": (5, 0), "dead": (0, 0)}
         self.assertEqual(self.run_validate(["match", "nomatch", "dead"], results), ["match"])
         self.assertEqual(self.run_validate(["match", "nomatch", "dead"], results, keep_all=True), ["match", "nomatch"])
+
+    def test_a_board_that_was_only_busy_is_asked_again(self):
+        def busy(system, cand, cfg):
+            raise requests.HTTPError("429", response=mock.Mock(status_code=429 if cand == "busy" else 404))
+
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(crawl, "check", busy):
+            crawl.validate("lever", ["busy", "gone"], CFG, workers=1, log=lambda m: None, root=Path(d), now=1_700_000_000)
+            self.assertEqual(list(crawl.load_cache(Path(d))["checked"]["lever"]), ["gone"])
 
     def test_failed_boards_are_remembered_and_not_asked_again_for_a_while(self):
         results = {"a": (0, 0), "b": (5, 1)}

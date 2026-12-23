@@ -43,6 +43,7 @@ ORACLE_SITES = {
     "texasinstruments": ("edbz.fa.us2.oraclecloud.com", "CX", "Texas Instruments"),    # careers.ti.com
     "oracle": ("eeho.fa.us2.oraclecloud.com", "CX_45001", "Oracle"),                    # careers.oracle.com
 }
+ORACLE_BOARDS: dict[str, tuple[str, str, str]] = {}     # the same, for employers stored as boards in the database (see hosted_sites.py)
 # Where the posting has no brand field, the brand is in the title ("Aerie - Brand Ambassador", "WE Dadeland 878 PT Stock Assoc").
 # key -> [(company, pattern on the title)], first match wins.
 TITLE_BRANDS = {
@@ -68,7 +69,7 @@ _EXPAND = "requisitionList.secondaryLocations,requisitionList.requisitionFlexFie
 
 
 def _site(key: str) -> tuple[str, str, str]:
-    return ORACLE_SITES[key]
+    return ORACLE_SITES.get(key) or ORACLE_BOARDS[key]
 
 
 def job_url(key: str, job_id: str) -> str:
@@ -263,10 +264,10 @@ def fetch_oracle(key: str, search_terms: list[str], pages: int = 20, delay: floa
 
 
 # ----------------------------------------------------------------------------- the full posting
-def fill_oracle_detail(job: Job) -> None:
+def fill_oracle_detail(job: Job, key: str = "") -> None:
     """The whole posting: description, responsibilities and qualifications as the page shows them, the pay the posting states, the
     real title, places and posting date."""
-    key = job.source
+    key = key or job.source
     host = _site(key)[0]
     data = _get_json(host, job.detail.get("api") or detail_url(key, job.id.split(":", 1)[-1]), 0.0)
     items = data.get("items")

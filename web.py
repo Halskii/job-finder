@@ -20,6 +20,8 @@ from fastapi import Depends, FastAPI, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, StreamingResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+import agentfilters
+import agentrun
 import auth
 import db
 import limits
@@ -29,8 +31,10 @@ import onboarding
 import pipeline
 import privacypage
 import profilepage
+import profiles
 import reformat
 import tailor
+import outreach
 import tips
 import userdata
 import viewer
@@ -38,6 +42,7 @@ from errors import STATUS, UserError, explain
 
 log = logging.getLogger("job-finder")
 COOKIE = "session"
+PROFILE_COOKIE = "jf_profile"   # which of the account's search profiles the page is on (see profiles.py)
 MAX_BODY = 40_000          # room for two 2,000-character requests, even all non-ASCII
 MAX_UPLOAD = userdata.MAX_RESUME_BYTES
 RUNS = True                # find and score a user's matches in the background after they save their search
@@ -187,8 +192,30 @@ def session_user(request: Request) -> dict | None:
         conn.close()
 
 
-def current_user(request: Request) -> dict:
+def account_user(request: Request) -> dict:
+    """The signed-in account itself, whichever profile the page is on (for things that belong to the whole account)."""
     user = session_user(request)
+    if user is None:
+        raise Problem(401, "Please sign in to continue.", "not_signed_in")
+    return user
+
+
+def active_user(request: Request) -> dict | None:
+    """Who the page is working as: the signed-in account, or one of its search profiles if the cookie names one it owns. A profile has
+    its own id (so its own resume, titles, scores and tracker); `account_id` is always the account that signed in."""
+    conn = auth_db()
+    try:
+        user = auth.user_for_session(conn, request.cookies.get(COOKIE))
+        if user is None:
+            return None
+        mine = profiles.active(conn, user["id"], request.cookies.get(PROFILE_COOKIE, ""))
+    finally:
+        conn.close()
+    return {**user, "id": mine["id"], "account_id": user["id"], "profile": mine["name"], "main": mine["main"]}
+
+
+def current_user(request: Request) -> dict:
+    user = active_user(request)
     if user is None:
         raise Problem(401, "Please sign in to continue.", "not_signed_in")
     return user
@@ -279,20 +306,23 @@ def google_login(request: Request, body: dict = Depends(json_body)):
 
 
 @app.post("/api/account/delete")
-def delete_account(body: dict = Depends(json_body), user: dict = Depends(current_user)):
+def delete_account(body: dict = Depends(json_body), user: dict = Depends(account_user)):
     """Delete the signed-in person's account and everything that belongs to it, at once. They must type their own email to confirm."""
     if str(body.get("confirm", "")).strip().lower() != user["email"].lower():
         raise Problem(400, "Type your email address exactly as shown to confirm.", "invalid")
     uid = user["id"]
     conn = auth_db()
     try:
+        homes = [uid] + profiles.owned_ids(conn, uid)             # the account's search profiles go with it
         conn.execute("DELETE FROM users WHERE id = ?", (uid,))   # their sessions, jobs, rounds, prep, usage and run state go with it
         conn.commit()
     finally:
         conn.close()
-    userdata.delete_home(uid)
+    for home in homes:
+        userdata.delete_home(home)
     response = JSONResponse({"ok": True})
     response.delete_cookie(COOKIE, path="/")
+    response.delete_cookie(PROFILE_COOKIE, path="/")
     return response
 
 
@@ -328,7 +358,7 @@ def start_restore(uid: int) -> None:
 
 @app.get("/")
 def index(request: Request):
-    user = session_user(request)
+    user = active_user(request)
     if user is None:
         return RedirectResponse("/login", status_code=303)
     if not userdata.is_set_up(user["id"]):   # a new account starts by saying what jobs it wants
@@ -347,7 +377,8 @@ def profile_page(request: Request):
 def get_profile(user: dict = Depends(current_user)):
     uid = user["id"]
     return {"account": user, "set_up": userdata.is_set_up(uid), "resume": {"kind": userdata.resume_kind(uid)},
-            "settings": userdata.load_settings(uid), "profile": userdata.load_profile(uid)}
+            "settings": userdata.load_settings(uid), "profile": userdata.load_profile(uid),
+            "defaults": {"min_score": viewer.matches_min_score()}}
 
 
 @app.put("/api/resume")
@@ -406,6 +437,137 @@ def skip_profile(user: dict = Depends(current_user)):
 def me(user: dict = Depends(current_user)):
     start_restore(user["id"])
     return user
+
+
+# ---------------------------------------------------------------- search profiles (see profiles.py)
+
+def set_profile_cookie(response, request: Request, profile_id: int | None) -> None:
+    """Remember which profile the page is on. The main search needs no cookie."""
+    if profile_id:
+        response.set_cookie(PROFILE_COOKIE, str(profile_id), max_age=365 * 86400, httponly=True, samesite="lax",
+                            secure=cookie_is_secure(request), path="/")
+    else:
+        response.delete_cookie(PROFILE_COOKIE, path="/")
+
+
+def profile_id_of(body: dict) -> int:
+    value = body.get("id")
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise bad_request()
+    return value
+
+
+def run_profiles(fn):
+    """Run a profile action on a user-less connection; a UserError becomes the sentence the page shows."""
+    conn = auth_db()
+    try:
+        return fn(conn)
+    except UserError as ex:
+        raise Problem(STATUS.get(ex.code, 422), ex.message, ex.code) from None
+    finally:
+        conn.close()
+
+
+def agent_allowed(request: Request) -> bool:
+    """The Run agent button works only from a page opened on this computer (see agentrun.allowed) and unless `apply.web_button: false` turns it off."""
+    cfg = tailor.config_value("apply", {}) or {}
+    on = str(cfg.get("web_button", True)).strip().lower() not in ("false", "0", "no", "off")
+    return agentrun.allowed(request.client.host if request.client else "", request.headers.get("host") or "", os.environ.get("TRUST_PROXY") == "1", on)
+
+
+@app.get("/api/agent")
+def agent_status(request: Request, detail: int = 0, user: dict = Depends(current_user)):
+    """The agent's state. With detail=1 (the Agent tab) it also carries this profile's saved filters and what the agent has done lately."""
+    if not agent_allowed(request):
+        return {"available": False}
+    out = {"available": True, **agentrun.status()}
+    if detail:
+        out["filters"] = agentfilters.load(user["id"])
+        out["recent"] = agentrun.recent()
+    return out
+
+
+@app.post("/api/agent/filters")
+def agent_filters(request: Request, body: dict = Depends(json_body), user: dict = Depends(current_user)):
+    """Save this profile's filters for the agent: companies, job titles and places to work on or to leave out, a minimum score, a cap per company."""
+    if not agent_allowed(request):
+        raise Problem(403, "The agent's filters can only be changed from the computer it runs on.", "forbidden")
+    return {"ok": True, "filters": agentfilters.save(user["id"], body)}
+
+
+@app.post("/api/agent/start")
+def agent_start(request: Request, body: dict = Depends(json_body), user: dict = Depends(current_user)):
+    """Run `python main.py apply --autopilot` for the search profile that is showing (the agent sends applications by itself)."""
+    if not agent_allowed(request):
+        raise Problem(403, "The agent can only be started from the computer it runs on.", "forbidden")
+    return {"available": True, **agentrun.start(user["id"], body.get("limit"), body.get("autopilot") is not False)}
+
+
+@app.post("/api/agent/stop")
+def agent_stop(request: Request, user: dict = Depends(current_user)):
+    if not agent_allowed(request):
+        raise Problem(403, "The agent can only be stopped from the computer it runs on.", "forbidden")
+    return {"available": True, **agentrun.stop()}
+
+
+@app.get("/api/emails")
+def emails_status(request: Request, user: dict = Depends(current_user)):
+    """Whether the rejection-email check can be run from here (Gmail's app password lives on this computer), and how the last one went."""
+    if not agent_allowed(request):
+        return {"available": False}
+    return {"available": True, **agentrun.email_status()}
+
+
+@app.post("/api/emails/start")
+def emails_start(request: Request, body: dict = Depends(json_body), user: dict = Depends(current_user)):
+    """Run `python main.py emails` for the profile that is showing: it marks the tracker's jobs that sent a rejection as Rejected."""
+    if not agent_allowed(request):
+        raise Problem(403, "The email check can only be run from the computer it is set up on.", "forbidden")
+    return {"available": True, **agentrun.email_start(user["id"], body.get("dry_run") is True, body.get("days"))}
+
+
+@app.get("/api/profiles")
+def list_profiles(user: dict = Depends(current_user)):
+    items = run_profiles(lambda conn: profiles.list_profiles(conn, user["account_id"]))
+    return {"profiles": [{**p, "active": p["id"] == user["id"]} for p in items], "max": profiles.MAX_PROFILES}
+
+
+@app.post("/api/profiles")
+def create_profile(request: Request, body: dict = Depends(json_body), user: dict = Depends(current_user)):
+    """Make a new, empty search profile and switch to it; the page then asks for its resume."""
+    made = run_profiles(lambda conn: profiles.create(conn, user["account_id"], body.get("name")))
+    response = JSONResponse({"ok": True, "profile": made})
+    set_profile_cookie(response, request, made["id"])
+    return response
+
+
+@app.post("/api/profiles/switch")
+def switch_profile(request: Request, body: dict = Depends(json_body), user: dict = Depends(current_user)):
+    wanted = profile_id_of(body)
+    items = run_profiles(lambda conn: profiles.list_profiles(conn, user["account_id"]))
+    target = next((p for p in items if p["id"] == wanted), None)
+    if target is None:
+        raise Problem(404, "We could not find that profile.", "not_found")
+    response = JSONResponse({"ok": True, "profile": target})
+    set_profile_cookie(response, request, None if target["main"] else target["id"])
+    return response
+
+
+@app.post("/api/profiles/rename")
+def rename_profile(body: dict = Depends(json_body), user: dict = Depends(current_user)):
+    wanted = profile_id_of(body)
+    return {"ok": True, "profile": run_profiles(lambda conn: profiles.rename(conn, user["account_id"], wanted, body.get("name")))}
+
+
+@app.post("/api/profiles/delete")
+def delete_profile(request: Request, body: dict = Depends(json_body), user: dict = Depends(current_user)):
+    """Delete one of the account's other profiles and everything in it. The page goes back to the main search."""
+    wanted = profile_id_of(body)
+    run_profiles(lambda conn: profiles.delete(conn, user["account_id"], wanted))
+    response = JSONResponse({"ok": True})
+    if wanted == user["id"]:
+        set_profile_cookie(response, request, None)
+    return response
 
 
 @app.get("/api/reports")
@@ -568,7 +730,7 @@ def run_check(uid: int) -> None:
     conn = None
     try:
         conn = viewer._db(uid)
-        result = liveness.sweep(conn, liveness.due_rows(conn, viewer.matches_min_score()), delay=float(tailor.config_value("request_delay", 0.4)), progress=progress)
+        result = liveness.sweep(conn, liveness.due_rows(conn, viewer.matches_min_score(uid)), delay=float(tailor.config_value("request_delay", 0.4)), progress=progress)
     except Exception as ex:
         log.warning("Check of postings stopped: %s", ex)
         result = {"error": explain(ex)[0]}
@@ -764,6 +926,33 @@ def tailor_(body: dict = Depends(json_body), user: dict = Depends(current_user))
 def letter_(body: dict = Depends(json_body), user: dict = Depends(current_user)):
     """Write the cover letter for one job."""
     return make_document("letter", viewer.letter_for, body, user)
+
+
+@app.post("/api/outreach")
+def outreach_(body: dict = Depends(json_body), user: dict = Depends(current_user)):
+    """Who to message on LinkedIn about one job, with search links and draft messages. Saved, so it is made once. With `saved_only` nothing
+    is made: the saved answer comes back, or {"result": null}."""
+    job_id = job_id_of(body)
+    conn = viewer._db(user["id"])
+    try:
+        if body.get("saved_only"):
+            return {"result": outreach.saved(conn, job_id)}
+        lock = user_lock("outreach", user["id"])
+        if not lock.acquire(blocking=False):
+            raise Problem(409, "Already working on another job's contacts. Wait for it to finish.", "busy")
+        try:
+            with limits.paid_call(conn, "outreach") as spent:
+                got = outreach.for_job(conn, job_id, refresh=bool(body.get("refresh")))
+                spent.tokens(got["tokens"]["in"], got["tokens"]["out"])
+                if got["cached"]:
+                    spent.free = True
+                return {"result": got["result"]}
+        finally:
+            lock.release()
+    except LookupError:
+        raise not_found() from None
+    finally:
+        conn.close()
 
 
 @app.post("/api/skills")

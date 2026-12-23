@@ -16,6 +16,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 
 import requests
 
+import boards
 import discovery
 import filters
 import sources
@@ -86,9 +87,10 @@ def candidate_from_url(system: str, url: str):
         cand = _subdomain(url, (".jobs.personio.de", ".jobs.personio.com"))
     elif system == "workday":
         try:
-            return discovery.parse_workday_url(url)
+            entry = discovery.parse_workday_url(url)
         except ValueError:
             return None
+        return None if entry["site"].lower() in ("robots.txt", "sitemap.xml", "favicon.ico", "wday") else entry      # robots.txt and the like are not career sites
     if not cand:
         return None
     if system != "smartrecruiters":
@@ -273,8 +275,8 @@ def validate(system: str, cands: list, cfg: dict, keep_all: bool = False, worker
         try:
             live, matched = check(system, cand, cfg)
             return cand, live, matched
-        except Exception:
-            return cand, 0, 0
+        except Exception as e:      # -1: it did not answer properly (busy, a timeout), which says nothing about whether the board exists
+            return cand, (0 if boards.status_of(e) == "gone" else -1), 0
         finally:
             time.sleep(delay)
 
@@ -282,11 +284,10 @@ def validate(system: str, cands: list, cfg: dict, keep_all: bool = False, worker
     with ThreadPoolExecutor(max_workers=workers) as pool:
         for cand, live, matched in pool.map(one, todo):
             done += 1
-            live_boards += bool(live)
-            good = bool(live and (keep_all or matched))
-            if good:
+            live_boards += live > 0
+            if live > 0 and (keep_all or matched):
                 kept.append(cand)
-            else:
+            elif live >= 0:
                 checked[ident(cand)] = now   # boards that failed are not asked again for a while
             if done % 250 == 0:
                 log(f"    checked {done}/{len(todo)} {system} boards, {live_boards} live, {len(kept)} kept")
@@ -310,7 +311,6 @@ def run(conn, cfg: dict, root: Path, titles: list[str], systems: list[str] | Non
     that list a posting matching `titles`. `recheck` asks again about boards that were looked at recently, which is needed when the titles
     are new. `cfg["sources"]` must already hold the boards that are known, so those are not looked at again.
     Returns {"new": boards kept, "problems": systems the index stopped answering for, "unavailable": True if it did not answer at all}."""
-    import boards
     systems = systems or list(PATTERNS)
     ids = resolve_ids(root, crawls)
     if not ids:

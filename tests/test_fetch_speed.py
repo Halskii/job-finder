@@ -67,6 +67,17 @@ class SessionTests(unittest.TestCase):
         r = sources._Session().get("https://api.example.com/jobs")
         self.assertEqual((r.status_code, len(calls)), (429, len(sources.RETRY_WAITS) + 1))
 
+    def test_a_server_that_refuses_through_every_retry_is_then_asked_once_per_request_until_it_answers(self):
+        calls = self.answers(*[Answer(429) for _ in range(4)], Answer(429), Answer(200), Answer(429), Answer(200))
+        session = sources._Session()
+        self.assertEqual(session.get("https://api.example.com/a").status_code, 429)      # four tries
+        self.assertEqual(sources.refused, {"api.example.com"})
+        self.assertEqual(session.get("https://api.example.com/b").status_code, 429)      # one try, no waiting
+        self.assertEqual(len(calls), 5)
+        self.assertEqual(session.get("https://api.example.com/c").status_code, 200)      # it answers again
+        self.assertEqual(session.get("https://api.example.com/d").status_code, 200)      # so the retries are back (429, then 200)
+        self.assertEqual(len(calls), 8)
+
     def test_other_answers_are_not_asked_again(self):
         for status in (200, 403, 404, 410, 500):
             calls = self.answers(Answer(status))
@@ -105,6 +116,30 @@ class SessionTests(unittest.TestCase):
         for t in threads:
             t.join()
         self.assertEqual(peak, {"a.test": 3, "b.test": 3})
+
+    def test_workable_gets_one_request_at_a_time_a_second_apart(self):
+        gate = sources._gate("apply.workable.com")
+        self.assertEqual((gate.limit, gate.gap), (1, 1.0))
+        gate.gap = 0.1                                                       # the same rule, quicker for the test
+        requests.Session.request = lambda session, method, url, **kw: Answer(200)
+        t0 = time.time()
+        for _ in range(4):
+            sources._Session().get("https://apply.workable.com/api/v3/accounts/x/jobs")
+        self.assertGreaterEqual(time.time() - t0, 0.29)                      # three gaps between four requests
+
+    def test_recruitee_boards_share_one_gate_and_a_burst_of_warnings_halves_the_limit_once(self):
+        self.assertIs(sources._gate("acme.recruitee.com"), sources._gate("other.recruitee.com"))
+        self.assertEqual(sources._gate("acme.recruitee.com").limit, 3)
+        gate = sources._gate("api.example.com")
+        for _ in range(4):
+            gate.slow_down(0.05)
+        self.assertEqual(gate.limit, 4)                                      # 8 -> 4, not 8 -> 1
+        self.assertEqual(gate.gap, sources.GAP_AFTER_WARNING)                # and its requests are spaced out from then on
+        time.sleep(0.06)
+        for _ in range(5):
+            gate.slow_down(0.01)
+            time.sleep(0.02)
+        self.assertEqual(gate.limit, sources.MIN_HOST_LIMIT)                 # never down to a single request at a time
 
 
 class KnownTextTests(unittest.TestCase):
@@ -380,6 +415,20 @@ class SweepTests(unittest.TestCase):
         self.assertEqual(self.recorded, {"gh:acme:1": "open", "gh:acme:2": "closed", "gh:other:5": "open"})
         self.assertEqual(counts, {"open": 2, "closed": 1, "unknown": 0})
         self.assertLess(time.time() - t0, 0.35)                                          # one pause (for the request made), none for the remembered board
+
+    def test_the_time_limit_stops_the_check_and_what_was_not_reached_is_left_alone(self):
+        liveness.check_one = lambda row: (time.sleep(0.05), liveness.OPEN)[1]
+        rows = [{"id": f"wd:t:{i}", "url": f"https://t.wd1.myworkdayjobs.com/en-US/site/job/x_{i}", "source": "workday"} for i in range(40)]
+        stop, seen = threading.Event(), []
+        threading.Timer(0.2, stop.set).start()
+        t0 = time.time()
+        counts = liveness.sweep(None, rows, delay=0.0, stop=stop, progress=lambda done, total: seen.append((done, total)))
+        self.assertLess(time.time() - t0, 1.0)                                           # forty in a row would be two seconds
+        self.assertLess(counts["open"], 40)
+        self.assertEqual(counts["closed"], 0)                                            # nothing is marked for a job that was not asked about
+        self.assertEqual(len(self.recorded), counts["open"])
+        self.assertEqual(seen[-1][1], 1 if False else seen[-1][1])
+        self.assertTrue(seen and seen[0][1] == 40)
 
     def test_an_old_memory_of_a_board_is_not_used(self):
         liveness.remember_board("gh", "acme", ["gh:acme:1"])

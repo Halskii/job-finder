@@ -78,6 +78,12 @@ SINGLES = {"wd": _from_workday, "hm": _from_himalayas, "sr": _from_smartrecruite
            "rp": _from_detail_request("rippling", ats_sources.fill_rippling_detail),
            "wk": _from_detail_request("workable", ats_sources.fill_workable_detail),
            "bb": _from_detail_request("bamboohr", ats_sources.fill_bamboohr_detail)}
+def _from_oraclehcm(row) -> str | None:
+    import hosted_sites
+    return hosted_sites.oracle_text(row)
+
+
+SINGLES["oh"] = _from_oraclehcm
 SUPPORTED = set(BOARDS) | set(SINGLES)
 
 

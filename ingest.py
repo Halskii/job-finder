@@ -184,15 +184,29 @@ def check_open(cfg: dict) -> int:
     if str(cfg.get("check_open", True)).strip().lower() in ("false", "0", "no", "off"):
         return 0
     import liveness
+    import main
+    minutes = float(cfg.get("check_open_minutes", 4))
+    stop, started, last = threading.Event(), time.time(), [time.time()]
+    timer = threading.Timer(max(1.0, minutes * 60), stop.set)          # the check never holds a fetch up for longer than this
+    timer.daemon = True
+    timer.start()
+
+    def progress(done: int, total: int) -> None:
+        if time.time() - last[0] >= 20 or done == total:
+            last[0] = time.time()
+            main.log(f"  Checking which postings are still open: {done:,} of {total:,} sites and postings asked ({main._clock(time.time() - started)}).")
     try:
+        main.log(f"Checking which postings are still on the employers' sites (at most {minutes:g} minutes; the rest wait for the next fetch)...")
         counts = liveness.sweep_everyone(int((cfg.get("scoring") or {}).get("report_min_score", 60)), delay=float(cfg.get("request_delay", 0.4)),
-                                         workers=int(cfg.get("check_workers", 32)))
+                                         workers=int(cfg.get("check_workers", 32)), stop=stop, progress=progress)
     except Exception:
         log.exception("Could not check which postings are still open")
         return 0
-    import main
+    finally:
+        timer.cancel()
     main.log(f"Checked which postings are still on the employers' sites: {counts['closed']:,} taken down, {counts['open']:,} still open, "
-             f"{counts['unknown']:,} could not be told.")
+             f"{counts['unknown']:,} could not be told."
+             + (f" Stopped at the {minutes:g} minute limit; the ones not reached are left as they were and asked about next time." if stop.is_set() else ""))
     return counts["closed"]
 
 

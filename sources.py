@@ -220,22 +220,31 @@ RETRY_STATUS = (429, 502, 503, 504)   # "slow down" and "busy right now": wait a
 RETRY_WAITS = (2.0, 5.0, 12.0)      # seconds before the 2nd, 3rd and 4th try when the server names no wait of its own
 MAX_RETRY_AFTER = 60.0              # the longest wait a server may ask for; a longer one is cut to this
 NETWORK_RETRIES = 1                 # a dropped connection or a timeout is tried once more
+MIN_HOST_LIMIT = 2                  # a server that keeps saying "slow down" still gets this many requests at once (each waits its turn)
+# Companies on these platforms each have an address of their own, but the platform counts one visitor's requests together: one gate for all.
+SHARED = {".recruitee.com": ("recruitee.com", 3, 0.0),      # address ending -> (the gate's name, requests at once, seconds between requests)
+          "apply.workable.com": ("apply.workable.com", 1, 1.0)}      # Workable answers 429 to anything faster than about one request a second
+GAP_AFTER_WARNING = 0.5             # once a server has said "slow down", its requests are also spaced at least this far apart
 
 
 class _Gate:
     """Counts the requests in flight to one server. When the server says to slow down (429 / 503), nobody asks it again until the
     wait is over, and from then on it gets half as many requests at once."""
 
-    def __init__(self, limit: int):
+    def __init__(self, limit: int, gap: float = 0.0):
         self.cond = threading.Condition()
-        self.limit, self.active, self.wait_until = max(1, int(limit)), 0, 0.0
+        self.limit, self.active, self.wait_until, self.gap = max(1, int(limit)), 0, 0.0, float(gap)
+        self.refusing = False          # it kept saying "slow down" through every retry: later requests are asked once, without the waits
 
     def enter(self) -> None:
         with self.cond:
             while True:
-                left = self.wait_until - time.monotonic()
+                now = time.monotonic()
+                left = self.wait_until - now
                 if left <= 0 and self.active < self.limit:
                     self.active += 1
+                    if self.gap:
+                        self.wait_until = now + self.gap          # the next request to this server starts no sooner than this
                     return
                 self.cond.wait(timeout=min(left, 1.0) if left > 0 else 1.0)
 
@@ -246,13 +255,17 @@ class _Gate:
 
     def slow_down(self, wait: float) -> None:
         with self.cond:
-            self.limit = max(1, self.limit // 2)
-            self.wait_until = max(self.wait_until, time.monotonic() + wait)
+            now = time.monotonic()
+            if now >= self.wait_until:          # several answers from one burst count as one warning, not one each
+                self.limit = max(min(MIN_HOST_LIMIT, self.limit), self.limit // 2)
+            self.gap = max(self.gap, GAP_AFTER_WARNING)
+            self.wait_until = max(self.wait_until, now + wait)
 
 
 _gates: dict[str, _Gate] = {}
 _gates_guard = threading.Lock()
 pushbacks: dict[str, int] = {}      # server -> how many times it said to slow down since reset_gates (for the fetch's summary)
+refused: set[str] = set()           # servers that still said "slow down" after every retry: their sources were skipped this time
 
 
 def reset_gates(limit: int | None = None) -> None:
@@ -263,13 +276,18 @@ def reset_gates(limit: int | None = None) -> None:
             HOST_LIMIT = max(1, int(limit))
         _gates.clear()
         pushbacks.clear()
+        refused.clear()
 
 
 def _gate(host: str) -> _Gate:
+    limit, gap = HOST_LIMIT, 0.0
+    for ending, (name, cap, pause) in SHARED.items():
+        if host.endswith(ending):
+            host, limit, gap = name, min(cap, HOST_LIMIT), pause
     with _gates_guard:
         gate = _gates.get(host)
         if gate is None:
-            gate = _gates[host] = _Gate(HOST_LIMIT)
+            gate = _gates[host] = _Gate(limit, gap)
         return gate
 
 
@@ -289,8 +307,11 @@ class _Session(requests.Session):
     def request(self, method, url, **kw):
         host = urlsplit(str(url)).netloc.lower()
         gate = _gate(host)
+        for ending, (name, *_) in SHARED.items():
+            host = name if host.endswith(ending) else host
         network_tries = 0
-        for attempt in range(len(RETRY_WAITS) + 1):
+        tries = 1 if gate.refusing else len(RETRY_WAITS) + 1      # a server that is turning everything away is not waited on again and again
+        for attempt in range(tries):
             while True:
                 gate.enter()
                 try:
@@ -303,7 +324,13 @@ class _Session(requests.Session):
                 finally:
                     gate.leave()
                 time.sleep(1.0)
-            if response.status_code not in RETRY_STATUS or attempt == len(RETRY_WAITS):
+            if response.status_code != 429:
+                gate.refusing = False
+            if response.status_code not in RETRY_STATUS or attempt == tries - 1:
+                if response.status_code == 429 and tries > 1:
+                    gate.refusing = True
+                    with _gates_guard:
+                        refused.add(host)
                 return response
             wait = _retry_after(response)
             wait = RETRY_WAITS[attempt] if wait is None else max(wait, 0.5)
@@ -442,13 +469,32 @@ def workday_posted(text: str, today: date | None = None) -> str | None:
     return (today - timedelta(days=days)).isoformat()
 
 
+WHOLE_LIST_FROM = 6     # with this many search words or more, first ask how many postings a Workday site has in all
+
+
+def _title_words(terms: list[str]) -> set[str]:
+    return {w for t in terms for w in re.findall(r"[a-z0-9+#]+", t.lower())}
+
+
 def fetch_workday(entry: dict, search_terms: list[str], max_pages: int, delay: float) -> list[Job]:
     """List jobs via the same JSON endpoint the Workday career site uses. Details are filled in later,
     and only for postings that pass the title filter (see fill_workday_detail)."""
     host, tenant, site, name = entry["host"], entry["tenant"], entry["site"], entry.get("name", entry["tenant"])
     base = f"https://{host}/wday/cxs/{tenant}/{site}"
     seen: dict[str, Job] = {}
-    for term in search_terms:
+    wanted, words = search_terms, None
+    if len(search_terms) >= WHOLE_LIST_FROM:
+        # Most sites are small: reading their whole list takes fewer requests than searching it for every word, and misses nothing. Only the
+        # titles that share a word with the search words are kept. The size is on the first page of an empty search.
+        r = _session().post(f"{base}/jobs", json={"appliedFacets": {}, "limit": 20, "offset": 0, "searchText": ""}, timeout=TIMEOUT)
+        r.raise_for_status()
+        size = r.json().get("total") or 0
+        if not size:
+            return []
+        time.sleep(delay)
+        if size <= 20 * len(search_terms):
+            wanted, words, max_pages = [""], _title_words(search_terms), len(search_terms)
+    for term in wanted:
         total = None
         for page in range(max_pages):
             body = {"appliedFacets": {}, "limit": 20, "offset": page * 20, "searchText": term}
@@ -462,7 +508,7 @@ def fetch_workday(entry: dict, search_terms: list[str], max_pages: int, delay: f
                 total = data.get("total")   # Workday reports the total on the first page only
             for p in postings:
                 path = p.get("externalPath", "")
-                if not path or path in seen:
+                if not path or path in seen or (words is not None and not words & _title_words([p.get("title") or ""])):
                     continue
                 seen[path] = Job(
                     id=f"wd:{tenant}:{path.rsplit('_', 1)[-1] or path}", source="workday", company=name,

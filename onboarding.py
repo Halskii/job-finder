@@ -59,6 +59,16 @@ def clean_int(value, low: int, high: int, default: int) -> int:
         return default
 
 
+def clean_min_score(value) -> int | None:
+    """The smallest score the report shows, 0 to 100; None (empty, or not a number) means the site's default."""
+    if value is None or isinstance(value, bool) or str(value).strip() == "":
+        return None
+    try:
+        return max(0, min(100, int(float(value))))
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
 def clean_settings(data) -> dict:
     """The job search settings from the profile page, checked: only the known keys, with sizes and ranges limited."""
     data = data if isinstance(data, dict) else {}
@@ -70,6 +80,7 @@ def clean_settings(data) -> dict:
         "max_age_days": clean_int(data.get("max_age_days"), 1, 365, d["max_age_days"]),
         "us_only": data.get("us_only") is not False,
         "exclude_locations": clean_list(data.get("exclude_locations"), 30, 40),
+        "min_score": clean_min_score(data.get("min_score")),
     }
 
 
@@ -124,7 +135,7 @@ def analyze(client, resume_text: str, suggest_model: str | None = None, profile_
     """Read the resume two ways at once: the facts for the profile (profile_gen) and the job titles to search for.
     Returns {"profile": {...the fields a resume states...}, "suggestions": {"name", "level", "titles", "exclude_words"}}."""
     suggest_model = suggest_model or tailor.config_value("onboard_model", MODEL)
-    profile_model = profile_model or tailor.config_value("profile_model", "claude-sonnet-5-5")
+    profile_model = profile_model or tailor.config_value("profile_model", "claude-sonnet-5-6")
     with ThreadPoolExecutor(max_workers=2) as pool:
         facts = pool.submit(profile_gen.generate, client, profile_model, resume_text)
         titles = pool.submit(_suggest, client, suggest_model, resume_text)
