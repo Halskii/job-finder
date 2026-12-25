@@ -471,8 +471,9 @@ PAGE = r"""<!doctype html>
 <style>
 :root{color-scheme:dark;--bg:#202124;--panel:#292a2d;--ink:#e8eaed;--mute:#9aa0a6;--line:#3c4043;--accent:#8ab4f8;--good:#81c995;--warn:#fdd663;--bad:#f28b82;--on-accent:#202124}   /* Chrome's dark theme */
 :root[data-theme="light"]{color-scheme:light;--bg:#f8f9fa;--panel:#fff;--ink:#202124;--mute:#5f6368;--line:#dadce0;--accent:#1a73e8;--good:#188038;--warn:#b06000;--bad:#d93025;--on-accent:#fff}
-#topbar{position:absolute;top:10px;right:22px;z-index:3;display:flex;align-items:center;gap:12px}
-#account{display:flex;align-items:center;gap:10px;font-size:13px;color:var(--mute)}#account[hidden]{display:none}
+#topbar{flex:none;display:flex;flex-wrap:wrap;align-items:center;justify-content:flex-end;gap:8px 10px;padding:10px 22px;border-bottom:1px solid var(--line)}   /* a row of its own: it wraps when it is short of room and never covers the page */
+#topbar .btn{white-space:nowrap}
+#account{display:contents;font-size:13px;color:var(--mute)}#account[hidden]{display:none}   /* its buttons wrap one by one with the rest of the bar */
 #account .who{max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 #theme-toggle{display:flex;border:1px solid var(--line);border-radius:99px;background:var(--panel);padding:2px}
 #theme-toggle button{display:flex;align-items:center;gap:5px;border:0;background:none;color:var(--mute);font:inherit;font-size:13px;padding:4px 11px;border-radius:99px;cursor:pointer}
@@ -480,15 +481,15 @@ PAGE = r"""<!doctype html>
 #theme-toggle svg{display:block}
 *{box-sizing:border-box}
 body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 system-ui,-apple-system,Segoe UI,sans-serif;height:100vh;display:flex}
-nav{width:340px;flex:none;border-right:1px solid var(--line);background:var(--panel);display:flex;flex-direction:column}
+nav{width:clamp(280px,31vw,340px);flex:none;border-right:1px solid var(--line);background:var(--panel);display:flex;flex-direction:column}
 nav header{padding:12px;border-bottom:1px solid var(--line);display:grid;gap:8px}
 nav select,nav input{width:100%;padding:7px 9px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--ink);font:inherit}
-#list{overflow:auto;flex:1}
+nav{overflow:auto}nav>*{flex-shrink:0}#list{overflow:auto;flex:1 0 240px}   /* with the filters open on a short screen the sidebar scrolls, so the list always keeps some height */
 #progress{padding:9px 12px;border-bottom:1px solid var(--line);font-size:13px;color:var(--mute);display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 #fetchbar{padding:9px 12px;border-bottom:1px solid var(--line);font-size:13px;color:var(--mute);display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 #fetchbar[hidden]{display:none}#fetchbar.err{color:var(--bad)}
 #modelbar{padding:9px 12px;border-bottom:1px solid var(--line);font-size:13px;color:var(--mute);display:flex;align-items:center;gap:8px;flex-wrap:wrap}#modelbar[hidden]{display:none}
-#model-sel{max-width:190px;min-width:0}#model-sel[hidden]{display:none}
+#model-sel{max-width:200px;min-width:0;padding:7px 8px;border:1px solid var(--line);border-radius:6px;background:var(--panel);color:var(--ink);font:inherit;font-size:13px}#model-sel[hidden]{display:none}
 .closed-note{border:1px solid var(--bad);color:var(--bad);border-radius:8px;padding:8px 12px;margin:8px 0;font-size:13px;line-height:1.45}.closed-note[hidden]{display:none}
 #progress[hidden]{display:none}#progress.err{color:var(--bad)}#progress .link{background:none;border:0;color:var(--accent);font:inherit;padding:0;cursor:pointer;text-decoration:underline}
 .item{display:flex;gap:10px;padding:10px 12px;border-bottom:1px solid var(--line);cursor:pointer;text-decoration:none;color:inherit}
@@ -497,7 +498,7 @@ nav select,nav input{width:100%;padding:7px 9px;border:1px solid var(--line);bor
 .score.hi{color:var(--good);border-color:var(--good)}.score.mid{color:var(--warn);border-color:var(--warn)}
 .item .t{font-weight:600;line-height:1.3}.item .c{color:var(--mute);font-size:13px}
 .item.done{opacity:.55}
-.searchrow{display:flex;gap:8px}.searchrow input{flex:1;min-width:0}.searchrow select{flex:0 0 auto;max-width:140px;min-width:0}
+.searchrow{display:flex;flex-wrap:wrap;gap:8px}.searchrow input{flex:1 1 100%;min-width:0}.searchrow select{flex:1 1 110px;width:auto;min-width:0}
 #filter-btn{display:flex;align-items:center;gap:6px;padding:6px 10px;white-space:nowrap}
 #filter-btn[aria-expanded="true"]{border-color:var(--accent);color:var(--accent)}
 #filter-badge{min-width:18px;height:18px;padding:0 5px;border-radius:99px;background:var(--accent);color:var(--on-accent);font-size:11px;font-weight:700;display:grid;place-items:center}#filter-badge[hidden]{display:none}
@@ -525,11 +526,11 @@ nav #filters input[type=checkbox]{width:auto;padding:0;accent-color:var(--accent
 .ffoot{display:flex;justify-content:space-between;align-items:center;gap:10px;font-size:13px;color:var(--mute);border-top:1px solid var(--line);padding-top:10px}
 .ffoot .link{background:none;border:0;color:var(--accent);font:inherit;padding:0;cursor:pointer;text-decoration:underline}
 .nomatch{padding:24px 16px;text-align:center;color:var(--mute);display:grid;gap:10px;justify-items:center}
-#stage{flex:1;min-width:0;position:relative;display:flex;flex-direction:column}
-main{flex:1;min-height:0;overflow:auto;padding:52px 32px 24px}
+#stage{flex:1;min-width:0;min-height:0;position:relative;display:flex;flex-direction:column;container:stage/inline-size}   /* what is inside adapts to the width of this part, not of the window */
+main{flex:1;min-height:0;overflow:auto;padding:20px 32px 24px}
 .card{position:relative}.card h1{padding-right:56px}
 .save-btn{position:absolute;top:0;right:0;display:flex;align-items:center;padding:6px 9px}.save-btn svg{display:block}.save-btn.on svg{fill:currentColor}
-#trash-btn{position:absolute;top:10px;left:12px;z-index:2;display:flex;align-items:center;gap:6px;padding:6px 10px}
+#trash-btn{margin-right:auto;display:flex;align-items:center;gap:6px;padding:6px 10px}
 #trash-btn svg{display:block}#trash-count{font-size:13px;font-weight:600}
 .card{max-width:860px;margin:0 auto}
 h1{font-size:22px;margin:0 0 4px}.sub{color:var(--mute);margin:0 0 14px}
@@ -556,12 +557,12 @@ h2{font-size:13px;text-transform:uppercase;letter-spacing:.06em;color:var(--mute
 #desc h3{font-size:15px;margin:16px 0 2px}#desc p{margin:8px 0}#desc ul{margin:6px 0;padding-left:24px}#desc li{margin:4px 0}
 .empty{color:var(--mute);text-align:center;margin-top:20vh}
 .tabs{display:grid;grid-template-columns:1fr 1fr;gap:6px}
-.tab{padding:7px 10px;border:1px solid var(--line);border-radius:6px;text-align:center;text-decoration:none;color:var(--ink);font-weight:600}
+.tab{white-space:nowrap;padding:7px 10px;border:1px solid var(--line);border-radius:6px;text-align:center;text-decoration:none;color:var(--ink);font-weight:600}
 .tab.on{background:var(--accent);border-color:var(--accent);color:var(--on-accent)}
 .tab[hidden]{display:none}#tab-agent{grid-column:1 / -1}      /* the Agent tab (only on the computer that runs the app) gets a row of its own */
 .btn.apply{background:var(--good);border-color:var(--good);color:var(--on-accent);font-weight:600}
 .btn.apply:hover{filter:brightness(1.1)}
-.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px;margin:14px 0 8px}
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;margin:14px 0 8px}
 .stat{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:14px 16px}
 .stat .k{font-size:12px;text-transform:uppercase;letter-spacing:.06em;color:var(--mute)}
 .stat .n{font-size:38px;font-weight:700;line-height:1.1;margin:2px 0}
@@ -619,7 +620,29 @@ td.actions-cell .btn{display:block;width:100%;padding:4px 8px;margin:0 0 4px}td.
   nav,#trash-btn,#topbar,.save-btn,#prep-panel,#toasts,.row{display:none!important}
   #desc{border:0;padding:0}.chip{border-color:#999}
 }
-@media (max-width:760px){body{flex-direction:column;height:auto}nav{width:auto}#list{max-height:45vh}#filters{max-height:40vh}main{padding:52px 16px 16px}}   /* the list scrolls on its own; the filters can grow the sidebar */
+.fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(220px,100%),1fr));gap:12px;margin:10px 0}.fields.three{grid-template-columns:repeat(auto-fit,minmax(min(150px,100%),1fr))}
+@container stage (max-width:1080px){#account .who{display:none}}
+@container stage (max-width:900px){#theme-toggle span{display:none}#theme-toggle button{padding:4px 8px}#model-sel{max-width:120px}#profile-sel{max-width:110px}#topbar{padding:10px 18px;gap:8px 6px}#topbar .btn{padding:6px 9px;font-size:13px}main{padding:18px 18px 24px}}
+@container stage (max-width:820px){   /* too narrow for the tables' columns: each row becomes a small card */
+  table.trk,table.trk tbody{display:block}table.trk thead{display:none}
+  table.trk tr{display:grid;gap:6px 10px;align-items:center;padding:12px 14px;border-bottom:1px solid var(--line)}table.trk tr:last-child{border-bottom:0}
+  table.trk td{display:block;padding:0;border:0;min-width:0}
+  table.apps tr{grid-template-columns:auto minmax(120px,170px) 1fr auto;grid-template-areas:"role role role role" "co co co co" "date status actions remove"}
+  table.apps tr.rounds{display:block;background:var(--bg)}
+  table.apps tr:not(.rounds) td:nth-child(1){grid-area:date}table.apps td:nth-child(2){grid-area:co;color:var(--mute)}table.apps td:nth-child(3){grid-area:role;font-weight:600}
+  table.apps td:nth-child(4){grid-area:status}table.apps td:nth-child(5){grid-area:actions}table.apps td:nth-child(6){grid-area:remove}
+  table.apps td.actions-cell{display:flex;gap:6px;justify-content:flex-end}table.apps td.actions-cell .btn{width:auto;margin:0}
+  table.agent tr{grid-template-columns:1fr auto;grid-template-areas:"role result" "co when" "note note"}
+  table.agent td:nth-child(1){grid-area:when;color:var(--mute);font-size:13px;text-align:right}table.agent td:nth-child(2){grid-area:co;color:var(--mute)}table.agent td:nth-child(3){grid-area:role;font-weight:600}
+  table.agent td:nth-child(4){grid-area:result;text-align:right}table.agent td:nth-child(5){grid-area:note}
+}
+@container stage (max-width:620px){table.apps tr{grid-template-columns:1fr 1fr;grid-template-areas:"role role" "co co" "date status" "actions remove"}table.apps td:nth-child(6){text-align:right}table.apps td.actions-cell{justify-content:flex-start}}
+@media (max-width:760px){   /* the list goes above the posting, and the page scrolls */
+  body{flex-direction:column;height:auto}nav{width:auto;border-right:0;border-bottom:1px solid var(--line)}#list{flex:none;max-height:45vh}#filters{max-height:40vh}
+  .tabs{display:flex;flex-wrap:wrap}.tab{flex:1 1 auto}
+  #stage{flex:none}
+}
+@media (max-width:760px) and (min-height:900px){body{height:100vh}nav{flex:0 0 46%;min-height:0}#list{flex:1 0 200px;max-height:none}#stage{flex:1}}   /* a tall narrow screen has room for both: each half scrolls by itself */
 </style></head><body>
 <nav><header><div class="tabs"><a class="tab" id="tab-matches" href="#">Matches</a><a class="tab" id="tab-saved" href="#saved">Saved <span id="scount"></span></a><a class="tab" id="tab-prep" href="#prep">Interview Prep <span id="pcount"></span></a><a class="tab" id="tab-tracker" href="#tracker">Tracker <span id="tcount"></span></a><a class="tab" id="tab-agent" href="#agent" hidden>Agent</a></div><select id="report" aria-label="Report"></select><div class="searchrow"><input id="q" placeholder="Search title or company" aria-label="Search by title or company"><button class="btn" id="filter-btn" type="button" aria-expanded="false" aria-controls="filters" title="Filter by place, match score and salary"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 5h18l-7 8v6l-4 2v-8z"/></svg><span>Filters</span><span id="filter-badge" hidden></span></button><select id="sort" aria-label="Sort jobs by" title="Sort the list"><option value="score">Best match</option><option value="salary">Highest salary</option><option value="posted">Newest posted</option></select></div><div id="chips" class="chips" hidden></div><div id="filters" hidden></div></header><div id="fetchbar" hidden></div><div id="modelbar" hidden></div><div id="progress" hidden></div><div id="list"></div></nav>
 <div id="toasts" role="status" aria-live="polite"></div>
@@ -652,10 +675,10 @@ td.actions-cell .btn{display:block;width:100%;padding:4px 8px;margin:0 0 4px}td.
 <div class="actions"><button class="btn" value="cancel">Cancel</button><button class="btn primary" type="button" id="add-go">Add job</button></div>
 </form></dialog>
 <datalist id="round-kinds"><option value="Recruiter screen"><option value="Phone screen"><option value="Technical screen"><option value="Coding interview"><option value="System design"><option value="Take-home"><option value="Hiring manager"><option value="Behavioral"><option value="Onsite / final loop"></datalist>
-<div id="stage"><div id="topbar"><div id="account" hidden></div><select id="model-sel" aria-label="Scoring model" title="Which model's scores you are looking at" hidden></select><button class="btn" id="add-btn" type="button" title="Add a job by pasting its text: for postings on sites this program cannot read"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg><span>Add a job</span></button><div id="theme-toggle" role="group" aria-label="Color theme">
-<button type="button" data-theme="dark" aria-pressed="true"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>Dark</button>
-<button type="button" data-theme="light" aria-pressed="false"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>Light</button></div></div>
-<button class="btn" id="trash-btn" aria-label="Trash" title="Trash: jobs you discarded"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg><span id="trash-count"></span></button>
+<div id="stage"><div id="topbar"><button class="btn" id="trash-btn" aria-label="Trash" title="Trash: jobs you discarded"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg><span id="trash-count"></span></button>
+<div id="account" hidden></div><select id="model-sel" aria-label="Scoring model" title="Which model's scores you are looking at" hidden></select><button class="btn" id="add-btn" type="button" title="Add a job by pasting its text: for postings on sites this program cannot read"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg><span>Add a job</span></button><div id="theme-toggle" role="group" aria-label="Color theme">
+<button type="button" data-theme="dark" aria-pressed="true" aria-label="Dark" title="Dark"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg><span>Dark</span></button>
+<button type="button" data-theme="light" aria-pressed="false" aria-label="Light" title="Light"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg><span>Light</span></button></div></div>
 <main id="main"><div class="empty">Select a job from the list.</div></main></div>
 <aside id="prep-panel" aria-label="Interview prep">
 <div class="prep-head"><h3 id="prep-title"></h3><button class="btn" id="prep-close" title="Close this panel">&times;</button></div>
@@ -1553,7 +1576,6 @@ async function renderAgent(){
     el("textarea",{id,rows:3,placeholder:hint,value:(list||[]).join("\n"),style:FIELD_STYLE+";resize:vertical"}));
   const num=(id,label,hint,val,min,max)=>el("label",{style:"display:grid;gap:4px;font-size:13px"},el("span",{textContent:label}),
     el("input",{id,type:"number",min:String(min),max:String(max),step:"1",placeholder:hint,value:val==null?"":String(val),style:FIELD_STYLE}));
-  const grid="display:grid;grid-template-columns:1fr 1fr;gap:12px;margin:10px 0";
   const read=()=>({companies_only:$("#ag-co").value,companies_never:$("#ag-con").value,title_words:$("#ag-ti").value,title_exclude:$("#ag-tin").value,
     locations_only:$("#ag-lo").value,locations_exclude:$("#ag-lon").value,remote_only:$("#ag-remote").checked,
     min_score:$("#ag-min").value.trim()===""?null:Number($("#ag-min").value),max_per_company:Number($("#ag-cap").value)||0,limit:Number($("#ag-limit").value)||10});
@@ -1576,17 +1598,17 @@ async function renderAgent(){
     el("pre",{id:"ag-log",style:"max-height:220px;overflow:auto;white-space:pre-wrap;font-size:12px;padding:10px;border:1px solid var(--line);border-radius:6px;background:var(--bg);margin:0 0 6px"}),
     el("h2",{textContent:"Filters"}),
     el("p",{className:"sub",style:"margin:0",textContent:"One entry per line (or separated by commas). Leave a box empty to not filter on it. Words match whole words, any case: Meta is not Metabase, and TX is not Texas, so list both."}),
-    el("div",{style:grid},area("ag-co","Only these companies","e.g. Stripe",f.companies_only),area("ag-con","Never these companies","e.g. Oracle",f.companies_never)),
-    el("div",{style:grid},area("ag-ti","Title has one of these words","e.g. analyst, risk",f.title_words),area("ag-tin","Title has none of these words","e.g. intern, senior director",f.title_exclude)),
-    el("div",{style:grid},area("ag-lo","Only these places","e.g. Texas, TX, Austin, Remote",f.locations_only),area("ag-lon","Never these places","e.g. California",f.locations_exclude)),
-    el("div",{style:"display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin:10px 0"},
+    el("div",{className:"fields"},area("ag-co","Only these companies","e.g. Stripe",f.companies_only),area("ag-con","Never these companies","e.g. Oracle",f.companies_never)),
+    el("div",{className:"fields"},area("ag-ti","Title has one of these words","e.g. analyst, risk",f.title_words),area("ag-tin","Title has none of these words","e.g. intern, senior director",f.title_exclude)),
+    el("div",{className:"fields"},area("ag-lo","Only these places","e.g. Texas, TX, Austin, Remote",f.locations_only),area("ag-lon","Never these places","e.g. California",f.locations_exclude)),
+    el("div",{className:"fields three"},
       num("ag-min","Minimum score for this run","profile default",f.min_score,0,100),
       num("ag-cap","Most per company","no limit",f.max_per_company||null,1,50),
       num("ag-limit","Applications per run","10",f.limit,1,200)),
     el("label",{className:"check"},el("input",{type:"checkbox",id:"ag-remote",checked:!!f.remote_only}),document.createTextNode(" Remote jobs only")),
     el("div",{className:"row",style:"margin:12px 0"},el("button",{className:"btn",textContent:"Save filters",onclick:()=>save(false).catch(e=>fail("Couldn't save the filters",e))})),
     el("h2",{textContent:"What the agent did lately"}),
-    el("table",{className:"trk"},el("thead",{},el("tr",{},...["When","Company","Role","Result","Note"].map(h=>el("th",{textContent:h})))),el("tbody",{id:"ag-recent"}))));
+    el("table",{className:"trk agent"},el("thead",{},el("tr",{},...["When","Company","Role","Result","Note"].map(h=>el("th",{textContent:h})))),el("tbody",{id:"ag-recent"}))));
   updateAgent(d);
   const poll=()=>{agentTimer=setTimeout(async()=>{
     if(location.hash!=="#agent")return;
@@ -1648,11 +1670,11 @@ function renderTracker(keepScroll){
     return openRounds.has(a.id)?[main,roundsRow(a,6)]:[main];
   });
   const table=rows.length
-    ?el("table",{className:"trk"},el("thead",{},el("tr",{},...[["Date applied",130],["Company",0],["Role",0],["Status",150],["Interview",100],["",84]].map(([h,w])=>el("th",{textContent:h,style:w?"width:"+w+"px":""})))),el("tbody",{},...rows.flat()))
+    ?el("table",{className:"trk apps"},el("thead",{},el("tr",{},...[["Date applied",130],["Company",0],["Role",0],["Status",150],["Interview",100],["",84]].map(([h,w])=>el("th",{textContent:h,style:w?"width:"+w+"px":""})))),el("tbody",{},...rows.flat()))
     :el("div",{className:"empty",style:"margin-top:8vh",textContent:tracker.applications.length?"No application matches \u201c"+trackerQuery.trim()+"\u201d.":"No applications yet. Open a job on the Matches tab and click “Mark as applied”."});
   const hadFocus=document.activeElement&&document.activeElement.id==="trk-q";
   const search=el("input",{type:"search",id:"trk-q",value:trackerQuery,placeholder:"Search by company, role or status",autocomplete:"off","aria-label":"Search your applications",
-    style:"flex:1;max-width:380px;padding:7px 10px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--ink);font:inherit"});
+    style:"flex:1 1 220px;max-width:380px;min-width:0;padding:7px 10px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--ink);font:inherit"});
   search.oninput=()=>{trackerQuery=search.value;renderTracker(true)};
   const tools=[search,el("span",{className:"sub",style:"margin:0",textContent:trackerQuery.trim()?shown.length+" of "+tracker.applications.length:""})];
   if(emailInfo&&emailInfo.available){
@@ -1667,7 +1689,7 @@ function renderTracker(keepScroll){
       stat("This week",s.week,fmt(s.week.start,short)+" – "+fmt(s.week.end,short)),
       stat("This month",s.month,s.month.label),
       stat("All time",s.all,"since you started tracking")),
-    el("h2",{textContent:"Applications"}),el("div",{style:"display:flex;gap:10px;align-items:center;margin:0 0 12px"},...tools),table));
+    el("h2",{textContent:"Applications"}),el("div",{style:"display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin:0 0 12px"},...tools),table));
   if(hadFocus){const q=$("#trk-q");q.focus();q.setSelectionRange(q.value.length,q.value.length)}   // typing re-draws the table; keep the cursor in the box
   $("#main").scrollTop=keepScroll?scrolled:0;   // staying where you were when only adding or editing a round
 }
