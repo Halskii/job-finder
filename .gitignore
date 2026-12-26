@@ -28,6 +28,7 @@ __pycache__/
 # Apply agent: personal answers and what it has done
 applicant.yaml
 apply_state.json
+apply_answers.jsonl
 apply.stop
 glassdoor_cache.json
 apply_usage.jsonl

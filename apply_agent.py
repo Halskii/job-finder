@@ -51,6 +51,7 @@ from pathlib import Path
 import yaml
 
 import claudecli
+import workauth
 from errors import UserError
 
 ROOT = Path(__file__).parent
@@ -93,6 +94,7 @@ EMAIL CODES (only if permissions.read_email_codes is true and contact.email is a
 HOW TO WORK
 - Read the page as text or as an element tree, not as screenshots; take a screenshot only when the layout matters or a read does not show what you need. Read narrowly: ask for the interactive elements only, or search for the one field you need, when the tool allows it, and do not read a whole page again unless it has changed. Fill fields, pick dropdown options and tick boxes the way a careful person would. Put several actions in one call (the browser's batch action) whenever the next steps do not depend on what the page answers, for example all the plain text fields of a page in one call. Do not check each field after entering it: when a page is filled in, read it back once, fix what is wrong, then move on.
 - Where a form asks for the current or most recent employer, title, location or dates, use employment.previous_job. For school, degree, field of study, GPA or graduation date use education. For pronouns, languages, certifications and similar use extra. If a question matches, by meaning, a question in custom_answers, give that answer. A value that is blank in APPLICANT DATA is unknown: leave the field empty and list it in needs_you if it is required.
+- WORK AUTHORIZATION, SPONSORSHIP, VISA AND CITIZENSHIP QUESTIONS decide whether the application is rejected on the spot, so take extra care with each one. Read the whole question, decide what it MEANS, and answer from the WORK AUTHORIZATION block in the task. The same fact is asked in opposite ways: "Will you require sponsorship?" and "Are you authorized to work without sponsorship?" have opposite answers. Never leave a value that the site, a parsed resume, a saved profile or Chrome filled in by itself without checking it. After choosing, read back the option the page now shows as selected (a dropdown can keep or jump to a neighboring option) and correct it if it is not the one you meant. Report every one of these questions, from every page of the form, in work_authorization, with the answer you READ on the page, not the one you intended.
 - Required dropdowns and yes/no questions that sites add on their own: a question asking whether the candidate expects outside employment, business or other activity that could conflict with the job (conflict of interest) is answered with screening.conflict_of_interest. An acknowledgement that interviews and assessments will be done without AI or outside help unless the interviewer allows it is answered with screening.acknowledge_interview_ai_policy. This does not widen rule 5: authorizations, releases, e-signature, arbitration and consent boxes are still left for the candidate. A blank value means leave it and list it in needs_you.
 - Descriptions of jobs the candidate held (a description, responsibilities or duties box on an employment history entry, or a question such as "describe your role"): for the most recent job use the ROLE DESCRIPTION in the task exactly as written. If the box has a character limit, cut it after the last full sentence that fits, never in the middle of one. For any other previous job write two to four natural sentences of plain prose from the resume file. Never paste a bullet list or a list of tasks, and never invent duties, numbers or tools.
 - SKILLS PICKER (a skills search box whose picked items show as chips, such as Workday's "Type to Add Skills"): use the SKILLS list in the task, in its order, and add nothing else. For each skill: (1) skip it if a chip for the same skill is already in the box. (2) Click the box and type the first search term with real key presses (setting the field's value does not start a search), then press Enter, because Workday only searches when Enter is pressed; wait about two seconds for the result list. (3) Read the options and pick the entry that is the same skill: the skill itself, a name from its "may be listed as" list, or the same name with a qualifier such as "Java (Programming Language)" or the vendor's full name such as "Microsoft Azure". Never pick a narrower or different product that merely contains the word (for example "Java EE" or "AWS VPN") or another vendor's edition of it. (4) Click the entry's label or its checkbox; the pick worked only if a new chip appears in the box. If nothing happened, click the checkbox in that row, then try the Down arrow to that row and Enter. (5) If no entry is the same skill, try the next search term, and if none fits, skip that skill. (6) Clear the typed text (select all, Delete) and press Escape to close the list before the next skill. If three skills in a row fail and none was added, stop and say why in notes. Use the browser's batch actions where they exist so one call can type, press Enter and read the results. At the end read the chips back and put the skills you added, and the ones you could not find, in notes. If the skills box is required and nothing was added, list it in needs_you.
@@ -111,6 +113,7 @@ WHEN YOU STOP, your final message must be ONLY one JSON object, nothing before o
  "filled_summary": "two or three sentences on what you entered",
  "needs_you": ["REQUIRED items only (an optional field you left empty never goes here; mention it in notes if it matters). Each required field or question left for the candidate: the question text EXACTLY as the page shows it, and for a dropdown or choice ALL of its options, for example: Conflict of Interest (options: Yes / No). List EVERY unanswered question you can see on the page, not only the first one. Fill this in for any status, not just ready_for_review: when a question you could not answer is what stopped you (blocked, needs_login), list it here with its options"],
  "drafted_answers": [{"question": "...", "answer": "..."}],
+ "work_authorization": [{"question": "the full question text exactly as the page shows it", "answer": "the answer the page shows as selected or typed"}],
  "uploaded": ["file names uploaded"],
  "notes": "anything else the candidate should know, such as oddities on the page"}
 Use "blocked" for anything else that stops you (a broken page, a form you cannot complete, an unexpected error)."""
@@ -127,7 +130,12 @@ Reply with ONLY one JSON object:
 VERIFY_PROMPT = """The application was submitted and the site now wants an emailed verification code or link before it counts. Follow the EMAIL CODES rules in your instructions exactly: open Gmail in a NEW tab, read only the newest message from the application site, use the code (or its link only if the link belongs to the application site), close the Gmail tab, return to the application tab, enter the code and click only the button that verifies it. Do not click anything else. Reply with ONLY one JSON object: {"state": "done" | "failed", "reason": "one sentence"}. Use "failed" if you could not find the message, Gmail asked for a password, the message looked unsafe or unrelated, or the verification is not by email."""
 
 
-SUBMIT_PROMPT = """SUBMIT NOW. The candidate has turned on autopilot, so this application is to be sent without a review. First look at the whole page once more (read the page text or the elements). If any required field is empty, any error or missing-field message is showing, a required box that your rules forbid ticking is still unticked, or this is not the last page before the final submit, do NOT click anything and reply {"state": "not_clicked", "reason": "what is wrong"}. Otherwise click the single final submit button of this application (Submit, Submit application, Send application, Finish) exactly once. Do not fill in or change anything, do not click anything else, and never click it a second time. Wait a few seconds, then reply with ONLY one JSON object: {"state": "clicked" | "not_clicked", "reason": "one sentence on what you clicked, or why you did not"}."""
+SUBMIT_PROMPT = """SUBMIT NOW. The candidate has turned on autopilot, so this application is to be sent without a review. First look at the whole page once more (read the page text or the elements). If any required field is empty, any error or missing-field message is showing, a required box that your rules forbid ticking is still unticked, any answer on the page about work authorization, visa sponsorship or citizenship does not match the WORK AUTHORIZATION block you were given, or this is not the last page before the final submit, do NOT click anything and reply {"state": "not_clicked", "reason": "what is wrong"}. Otherwise click the single final submit button of this application (Submit, Submit application, Send application, Finish) exactly once. Do not fill in or change anything, do not click anything else, and never click it a second time. Wait a few seconds, then reply with ONLY one JSON object: {"state": "clicked" | "not_clicked", "reason": "one sentence on what you clicked, or why you did not"}."""
+
+
+FIX_AUTHORIZATION_PROMPT = """STOP: do not submit. These answers on the form contradict the candidate's WORK AUTHORIZATION facts:
+{wrong}
+Go to each of these questions (go back a page if you must), read the whole question again, choose the answer that is true for the candidate, and read back what the page now shows as selected. Change nothing else, then return to the last page before the final submit and stop there without submitting. Reply with ONLY one JSON object listing EVERY work authorization, sponsorship, visa and citizenship question on the form with the answer the page shows now: {{"work_authorization": [{{"question": "...", "answer": "..."}}]}}"""
 
 
 CLOSE_TABS_PROMPT = """This job is finished. Close ALL of your browser tabs now. List your tabs (the tab list you get holds only the tabs in Claude's own tab group, never the candidate's personal tabs), then close every tab in that list: the posting, the application form, any extra tab the application opened (a sign-in page, a document or privacy page, a Gmail tab opened for a code), any glassdoor.com tab, the blank or new-tab page the session started with, and any tab left over from an earlier job. Close them in one call if the tool takes several tabs. If the browser refuses to close the very last tab, leave that one. Then list your tabs once more to check, and close any that are still there. Do nothing else: do not click, type, submit or change anything in any page. Reply with ONLY one JSON object: {"closed": <how many tabs you closed>, "left": <how many tabs are still in your list>}."""
@@ -577,7 +585,7 @@ def job_prompt(job, applicant: dict, files: dict, role: str = "") -> str:
     names.append("- Cover letter: not made yet (see your rule about cover letters: ask for it only if you reach a cover letter file upload)")
     return (f"JOB\nCompany: {job['company']}\nTitle: {job['title']}\nLocation: {job['location'] or 'n/a'}\nPosting link: {job['url']}\n\n"
             f"FILES (read-only, in your working folder)\n" + "\n".join(names) + "\n\n"
-            f"APPLICANT DATA (the only source of personal facts; anything not here is unknown)\n{facts}\n" + account_block
+            f"APPLICANT DATA (the only source of personal facts; anything not here is unknown)\n{facts}\n" + workauth.facts_text(applicant) + account_block
             + (f"WRITING REFERENCE (the candidate's approved cover letter for another company: model your written answers on its voice and structure, never copy its sentences or its company-specific details)\n{writing_reference()}\n\n" if writing_reference() else "") + role_block + skills_text +
             "STEP 2 OF 2: the posting is open. Continue in the same tab (start the application if it is not started), fill it in following your rules, "
             "and stop on the last page before the final submit. Then reply with the JSON object described in your instructions.")
@@ -1393,12 +1401,48 @@ class Applier:
         except Exception:
             pass
 
+    def record_answers(self, job, reply: dict, answers: list, wrong: list) -> None:
+        """Add what was entered on this form to apply_answers.jsonl, next to apply_state.json, so an answer can still be looked up when an employer
+        writes back weeks later (apply_web.log holds only the latest run). Never fails a run."""
+        try:
+            line = {"at": now(), "id": job["id"], "company": str(job["company"]), "title": str(job["title"]), "url": str(job["url"]),
+                    "summary": str(reply.get("filled_summary") or ""), "work_authorization": answers, "contradicts_your_data": wrong,
+                    "drafted_answers": reply.get("drafted_answers") or [], "left_for_you": reply.get("needs_you") or [], "notes": str(reply.get("notes") or "")}
+            with open(Path(self.state_path).with_name("apply_answers.jsonl"), "a", encoding="utf-8") as f:
+                f.write(json.dumps(line, ensure_ascii=False) + "\n")
+        except Exception as ex:
+            self.say(f"  (Could not keep a record of the answers: {str(ex)[:100]})")
+
+    def check_authorization(self, job, session, reply: dict) -> list:
+        """Compare the form's work-authorization answers with applicant.yaml. The agent gets one chance to correct a wrong one. Returns the
+        answers that are still wrong."""
+        answers = workauth.pairs(reply)
+        wrong = workauth.wrong_answers(answers, self.applicant)
+        if wrong:
+            listed = "\n".join(f"- {p['question']} -> {p['answer']}" for p in wrong)
+            self.say(f"  !! Wrong work-authorization answer on the form, having it corrected:\n{listed}")
+            self.phase("filling")
+            session.send(FIX_AUTHORIZATION_PROMPT.format(wrong=listed))
+            fixed = workauth.pairs(extract_json_reply(session.wait_result(float(self.settings["fill_timeout_minutes"]) * 60, self.stopped)))
+            if fixed:          # no list back means nothing shows it was corrected, so the wrong answers stand
+                answers, wrong = fixed, workauth.wrong_answers(fixed, self.applicant)
+        self.record_answers(job, reply, answers, wrong)
+        if answers and not wrong:
+            self.say("  Work authorization on the form: " + "; ".join(f"{p['question'][:110]} -> {p['answer'][:60]}" for p in answers))
+        return wrong
+
     def review(self, job, session, reply: dict) -> None:
         s = self.settings
         self.release_db()
         auto = bool(s.get("autopilot_submits", True)) and self.autopilot_on()          # autopilot sends the finished application by itself
         head = "  Form filled in (autopilot is on)." if auto else "  READY FOR YOUR REVIEW in Chrome."
         self.say(f"{head} {reply.get('filled_summary', '')}".rstrip())
+        wrong = self.check_authorization(job, session, reply)
+        if wrong and auto:          # never sent with an answer that would get it rejected
+            return self.flag(job, "wrong work authorization answer", "Autopilot did not submit it: the form still says something about your work authorization that is not true ("
+                             + "; ".join(f"{p['question'][:150]} -> {p['answer'][:60]}" for p in wrong) + ").")
+        if wrong:
+            self.say("  !! CHECK BEFORE YOU SUBMIT: the work-authorization answers above are still wrong. Correct them in Chrome.")
         for item in reply.get("needs_you") or []:
             self.say(f"  !! Left for you: {item}")
         for qa in reply.get("drafted_answers") or []:
